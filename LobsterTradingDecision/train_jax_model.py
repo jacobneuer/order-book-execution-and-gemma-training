@@ -10,8 +10,13 @@ import matplotlib.pyplot as plt
 
 MESSAGE_FILE = "dataset/AMZN_2012-06-21_34200000_57600000_message_1.csv"
 ORDERBOOK_FILE = "dataset/AMZN_2012-06-21_34200000_57600000_orderbook_1.csv"
+devices = jax.devices()
+assert any(d.platform == 'tpu' for d in devices), "ERROR: No TPU found! Check your drivers/venv."
 
-# Hyperparameters
+print(f"Success! Found {len(devices)} TPU cores.")
+x = jnp.ones((3, 3))
+
+print(f"Array is living on: {x.devices()}")
 TEST_SIZE = 0.2
 RANDOM_SEED = 42
 BATCH_SIZE = 128
