@@ -21,8 +21,8 @@ TEST_SIZE = 0.2
 RANDOM_SEED = 42
 BATCH_SIZE = 128
 NUM_EPOCHS = 20
-LEARNING_RATE = 0.01
-HIDDEN_DIM = 32
+LEARNING_RATE = 0.0005
+HIDDEN_DIM = 64
 
 
 def load_lobster_data():
@@ -120,13 +120,21 @@ def model_forward(params, x):
 
 
 def loss_fn(params, x, y):
-    """Categorical cross-entropy loss."""
     logits = model_forward(params, x)
-    # Avoid log(0)
     logits = jnp.clip(logits, 1e-7, 1 - 1e-7)
-    y_onehot = jax.nn.one_hot(y, 2)
-    return -jnp.mean(jnp.sum(y_onehot * jnp.log(logits), axis=1))
 
+    y_onehot = jax.nn.one_hot(y, 2)
+
+    # Per-sample cross entropy
+    loss = -jnp.sum(y_onehot * jnp.log(logits), axis=1)
+
+    # Class weighting
+    class_weights = jnp.array([1.0, 1.5])
+    weights = class_weights[y]
+
+    loss = loss * weights
+
+    return jnp.mean(loss)
 
 def update_step(params, x, y, optimizer, opt_state):
     """Single optimization step."""
@@ -214,7 +222,9 @@ def main():
     
     print("Extracting features...")
     features, targets = extract_features(message, orderbook)
-    
+
+    print("Class distribution:", np.bincount(targets))
+
     print(f"Features shape: {features.shape}, Targets shape: {targets.shape}")
     
     # Normalize features
