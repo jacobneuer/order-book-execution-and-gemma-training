@@ -20,9 +20,9 @@ print(f"Array is living on: {x.devices()}")
 TEST_SIZE = 0.2
 RANDOM_SEED = 42
 BATCH_SIZE = 128
-NUM_EPOCHS = 20
-LEARNING_RATE = 0.0005
-HIDDEN_DIM = 64
+NUM_EPOCHS = 3
+LEARNING_RATE = 0.01
+HIDDEN_DIM = 32
 
 
 def load_lobster_data():
