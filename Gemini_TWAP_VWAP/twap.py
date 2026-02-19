@@ -6,13 +6,15 @@ from dotenv import load_dotenv
 MESSAGE_FILE = "dataset/AMZN_2012-06-21_34200000_57600000_message_1.csv"
 ORDERBOOK_FILE = "dataset/AMZN_2012-06-21_34200000_57600000_orderbook_1.csv"
 
-TOTAL_SHARES = 10_000
-NUM_TRADES = 10
-ORDER_SIZE = TOTAL_SHARES // NUM_TRADES
+DIRECTION = "BUY"
+TARGET_QTY = 500            # total shares to execute
+ORDER_SIZE = 100            # shares per trade
+TIME_HORIZON = 100          # first N timesteps only
 
-DIRECTION = "BUY"  # or "SELL"
+NUM_TRADES = TARGET_QTY // ORDER_SIZE
 
-STEP_INTERVAL = 500  # how often we ask Gemini during the day
+
+STEP_INTERVAL = 5000  # how often we ask Gemini during the day
 
 MODEL_NAME = "gemini-3-flash-preview"
 
@@ -45,6 +47,69 @@ def compute_mid_prices(orderbook):
 
 def compute_twap(mid_prices):
     return float(np.mean(mid_prices))
+
+
+def simulate_baseline_even_twap(orderbook, num_trades):
+    """
+    Deterministic TWAP-style baseline:
+    Execute exactly num_trades trades at evenly spaced times through the day.
+    """
+    mid_prices = compute_mid_prices(orderbook)
+    n = len(mid_prices)
+
+    # Evenly spaced indices across the day
+    steps = np.linspace(0, n - 1, num_trades, dtype=int)
+
+    executed_prices = [float(mid_prices[s]) for s in steps]
+    return executed_prices, steps
+
+
+def simulate_baseline_random(orderbook, num_trades, seed=0):
+    """
+    Random baseline:
+    Execute num_trades trades at random (unique) times.
+    """
+    mid_prices = compute_mid_prices(orderbook)
+    n = len(mid_prices)
+
+    rng = np.random.default_rng(seed)
+    steps = np.sort(rng.choice(n, size=num_trades, replace=False))
+
+    executed_prices = [float(mid_prices[s]) for s in steps]
+    return executed_prices, steps
+
+
+def simulate_oracle_closest_to_twap(orderbook, num_trades, twap):
+    """
+    Oracle upper bound (NOT realistic):
+    Chooses the num_trades timestamps whose mid-prices are closest to TWAP.
+    This uses full-day data, so it's only for a 'best possible offline' reference.
+    """
+    mid_prices = compute_mid_prices(orderbook)
+    diffs = np.abs(mid_prices - twap)
+
+    steps = np.argsort(diffs)[:num_trades]
+    steps = np.sort(steps)
+
+    executed_prices = [float(mid_prices[s]) for s in steps]
+    return executed_prices, steps
+
+def summarize_execution(name, executed_prices, target):
+    avg_exec = float(np.mean(executed_prices))
+    diff = avg_exec - target
+    abs_diff = abs(diff)
+
+    # basis points = 10,000 * (diff / target)
+    bps = 10000.0 * (diff / target)
+
+    print(f"\n{name}")
+    print(f"Avg execution: {avg_exec:.4f}")
+    print(f"Target:        {target:.4f}")
+    print(f"Diff:          {diff:.6f}")
+    print(f"Abs diff:      {abs_diff:.6f}")
+    print(f"Slippage (bps): {bps:.2f}")
+
+    return {"avg_exec": avg_exec, "diff": diff, "abs_diff": abs_diff, "bps": bps}
 
 # -----------------------
 # Gemini decision
@@ -193,15 +258,70 @@ def main():
 
     print(f"TWAP: {twap:.4f}")
 
-    print("\nSimulating TWAP execution...")
-    executed_prices = simulate_twap(orderbook, twap)
+    NUM_TRIALS = 3
 
-    avg_exec = float(np.mean(executed_prices))
-    print("\nExecution Summary (TWAP)")
-    print(f"Avg execution price: {avg_exec:.4f}")
-    print(f"Target TWAP:         {twap:.4f}")
-    print(f"Difference:          {avg_exec - twap:.6f}")
+    results = {
+        "Gemini": [],
+        "Even_TWAP": [],
+        "Random": [],
+    }
 
+    print("\nRunning experiments...\n")
+
+    for trial in range(NUM_TRIALS):
+        print(f"--- Trial {trial+1}/{NUM_TRIALS} ---")
+
+        # Random baseline (vary seed each trial)
+        rand_prices, _ = simulate_baseline_random(orderbook, NUM_TRADES, seed=trial)
+        rand_stats = summarize_execution("Random", rand_prices, twap)
+        results["Random"].append(rand_stats["bps"])
+
+        # Even TWAP baseline (deterministic)
+        baseline_prices, _ = simulate_baseline_even_twap(orderbook, NUM_TRADES)
+        baseline_stats = summarize_execution("Even TWAP", baseline_prices, twap)
+        results["Even_TWAP"].append(baseline_stats["bps"])
+
+        # Gemini
+        executed_prices_gemini = simulate_twap(orderbook, twap)
+        gemini_stats = summarize_execution("Gemini TWAP", executed_prices_gemini, twap)
+        results["Gemini"].append(gemini_stats["bps"])
+
+        print()
+
+    # -------------------------
+    # Final Summary Statistics
+    # -------------------------
+    print("\n============================")
+    print("FINAL SUMMARY (TWAP, bps)")
+    print("============================")
+
+    summary_stats = {}
+
+    for name, values in results.items():
+        mean_bps = np.mean(values)
+        std_bps = np.std(values)
+
+        summary_stats[name] = {
+            "mean": mean_bps,
+            "std": std_bps
+        }
+
+        print(f"{name:12s} | Mean: {mean_bps:8.2f} bps | Std: {std_bps:6.2f}")
+
+    # -------------------------
+    # Ranking by Mean Slippage
+    # -------------------------
+    ranking = sorted(summary_stats.items(), key=lambda x: abs(x[1]["mean"]))
+
+    print("\n--- Ranking by Mean Absolute Slippage ---")
+    for i, (name, stats) in enumerate(ranking, 1):
+        print(f"{i}. {name:12s} | Mean: {stats['mean']:.2f} bps")
+
+    # Direct comparison
+    if abs(summary_stats["Gemini"]["mean"]) < abs(summary_stats["Even_TWAP"]["mean"]):
+        print("\nGemini beats deterministic TWAP baseline on average.")
+    else:
+        print("\nGemini does NOT beat deterministic TWAP baseline on average.")
 
 if __name__ == "__main__":
     main()
