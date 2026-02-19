@@ -1,0 +1,9 @@
+numpy
+pandas
+matplotlib
+scikit-learn
+optax
+jax
+jaxlib
+google
+dotenv
