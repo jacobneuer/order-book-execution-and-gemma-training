@@ -53,13 +53,23 @@ def compute_twap(mid_prices):
 
 
 def simulate_baseline_even_twap(orderbook):
-    mid_prices = compute_mid_prices(orderbook)[:TIME_HORIZON]
-    n = len(mid_prices)
 
-    steps = np.linspace(0, n - 1, NUM_TRADES, dtype=int)
-    executed_prices = [get_execution_price(orderbook, s) for s in steps]
+    n = TIME_HORIZON
+    block_size = n // NUM_TRADES
+
+    steps = []
+
+    for i in range(NUM_TRADES):
+        # End of each block
+        step = min((i + 1) * block_size - 1, n - 1)
+        steps.append(step)
+
+    executed_prices = [
+        get_execution_price(orderbook, s) for s in steps
+    ]
 
     return executed_prices
+
 
 
 def simulate_baseline_random(orderbook, seed=42):
@@ -100,65 +110,60 @@ def summarize_execution(name, executed_prices, target):
 def build_twap_prompt(
     step: int,
     total_steps: int,
-    current_price: float,
-    target_twap: float,
     orders_done: int,
-    avg_exec_price: float | None,
 ):
-    remaining = NUM_TRADES - orders_done
-    progress = step / max(total_steps - 1, 1)
+    progress = (step + 1) / total_steps
 
-    # Deviation from target based on avg execution so far
-    exec_str = "None" if avg_exec_price is None else f"{avg_exec_price:.4f}"
-    dev_str = (
-        "None"
-        if avg_exec_price is None
-        else f"{(avg_exec_price - target_twap):.4f}"
-    )
+    ideal_completed = int(progress * NUM_TRADES)
 
-    # Keep the output space simple: EXECUTE or HOLD
     return f"""
-        You are executing a {DIRECTION} program to match the market TWAP as closely as possible.
+        You are executing a STRICT TWAP strategy.
         
-        Rules:
-        - Each time you EXECUTE, you trade exactly {ORDER_SIZE} shares.
-        - You may also HOLD (do nothing).
-        - You must finish the day having executed exactly {NUM_TRADES} trades total.
-        - You do NOT know the future. Decide only from the current state.
-        - Try to distribute executions roughly evenly across the horizon unless price deviations strongly justify otherwise.
+        STRICT TWAP RULE:
+        The number of trades completed must match the proportion of time elapsed.
         
-        State (current time step):
-        - step: {step} / {total_steps - 1}
-        - day_progress: {progress:.3f}  (0=start, 1=end)
-        - current_mid_price: {current_price:.4f}
-        - target_TWAP (full-day benchmark): {target_twap:.4f}
+        At any time step:
+        ideal_trades_completed = floor((current_step + 1) / total_steps * total_trades)
         
-        Execution so far:
-        - trades_done: {orders_done}
-        - trades_remaining: {remaining}
-        - avg_execution_price_so_far: {exec_str}
-        - deviation_from_target_so_far (avg_exec - TWAP): {dev_str}
+        You MUST execute if trades_completed < ideal_trades_completed.
+        Otherwise, you must HOLD.
+        
+        There is NO discretion based on price.
+        Ignore the current price when deciding.
+        Follow TWAP pacing EXACTLY. OTHERWISE, YOU WILL BE PENALIZED.
+        
+        Execution parameters:
+        - Total timesteps: {total_steps}
+        - Total trades required: {NUM_TRADES}
+        - Shares per trade: {ORDER_SIZE}
+        - Current step: {step}
+        - Trades completed so far: {orders_done}
+        
+        Time progress:
+        - Fraction of horizon elapsed: {progress:.3f}
+        - Ideal trades completed by now: {ideal_completed}
+        
+        Constraints:
+        - You must finish with exactly {NUM_TRADES} trades.
+        - Each EXECUTE performs exactly one trade.
         
         Decision:
-        Respond with exactly one word: EXECUTE or HOLD.
+        Respond with exactly one word:
+        EXECUTE or HOLD.
         """.strip()
+
+
 
 
 def ask_gemini_twap(
     step: int,
     total_steps: int,
-    current_price: float,
-    target_twap: float,
     orders_done: int,
-    avg_exec_price: float | None,
 ):
     prompt = build_twap_prompt(
         step=step,
         total_steps=total_steps,
-        current_price=current_price,
-        target_twap=target_twap,
         orders_done=orders_done,
-        avg_exec_price=avg_exec_price,
     )
 
     try:
@@ -178,7 +183,7 @@ def ask_gemini_twap(
 
 
 # Simulation loop (TWAP)
-def simulate_twap(orderbook, target_twap):
+def simulate_twap(orderbook):
     """
     Simulate TWAP execution over the first TIME_HORIZON steps.
 
@@ -200,14 +205,7 @@ def simulate_twap(orderbook, target_twap):
         if orders_done >= NUM_TRADES:
             break
 
-        mid_price = float(mid_prices[step])
         execution_price = get_execution_price(orderbook, step)
-
-        avg_exec_price = (
-            float(np.mean(executed_prices))
-            if executed_prices
-            else None
-        )
 
         remaining_trades = NUM_TRADES - orders_done
         remaining_steps = total_steps - step
@@ -218,10 +216,7 @@ def simulate_twap(orderbook, target_twap):
         decision = ask_gemini_twap(
             step=step,
             total_steps=total_steps,
-            current_price=mid_price,      # Gemini reasons on mid
-            target_twap=target_twap,
             orders_done=orders_done,
-            avg_exec_price=avg_exec_price,
         )
 
         if decision == "EXECUTE" or must_execute:
@@ -289,7 +284,7 @@ def main():
         results["Even_TWAP"].append(baseline_stats["bps"])
 
         # ---- Gemini ----
-        gemini_prices = simulate_twap(orderbook, twap)
+        gemini_prices = simulate_twap(orderbook)
         gemini_stats = summarize_execution("Gemini", gemini_prices, twap)
         results["Gemini"].append(gemini_stats["bps"])
 
