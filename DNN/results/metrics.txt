@@ -1,0 +1,13 @@
+============================================================
+JAXLOB DNN TRAINING RESULTS
+============================================================
+
+Dataset Size: 1033950 samples
+Train/Val/Test Split: 723765/155092/155093 (chronological)
+Label Distribution: 0=969598, 1=64352
+
+Test Metrics:
+  Accuracy: 0.9689
+  Precision: 1.0000
+  Recall: 0.1386
+  F1-Score: 0.2434
