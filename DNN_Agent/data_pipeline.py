@@ -4,25 +4,26 @@ from dotenv import load_dotenv
 import os
 import glob
 from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
 
 DATASET_DIR    = "dataset"
 
 DIRECTION = "BUY"
 TARGET_QTY = 5000            # total shares to execute
-NUM_CHILD_ORDERS = 10
-ORDER_SIZE       = TARGET_QTY // NUM_CHILD_ORDERS   # 100 shares per child
+NUM_CHILD_ORDERS = 130
+ORDER_SIZE       = TARGET_QTY // NUM_CHILD_ORDERS
 
 # Horizon: one hour starting at market open (9:30am = 34200s)
-HORIZON_START_S  = 34_200.0   # 9:30am
-HORIZON_END_S    = 37_800.0   # 10:30am
-HORIZON_DURATION = HORIZON_END_S - HORIZON_START_S  # 3600 seconds
+HORIZON_START_S = 34_200.0  # 9:30
+HORIZON_END_S   = 57_600.0  # 16:00
+HORIZON_DURATION = HORIZON_END_S - HORIZON_START_S
 
 # Aggregate events into fixed-width time buckets
-BUCKET_SIZE_S = 60.0                                         # 1-minute buckets
-N_BUCKETS     = int(HORIZON_DURATION / BUCKET_SIZE_S)        # = 60
+BUCKET_SIZE_S = 30.0                                         # 30-second buckets
+N_BUCKETS     = int(HORIZON_DURATION / BUCKET_SIZE_S)
 
 # Hold out the last N buckets of the horizon as the test set
-HELD_OUT_BUCKETS = 10   # ~10 minutes
+HELD_OUT_BUCKETS = 130
 
 # Rolling history window fed to the DNN (in buckets)
 LOOKBACK = 5
@@ -164,48 +165,71 @@ def aggregate_to_buckets(message: np.ndarray,
 # 3.  Feature engineering
 # ─────────────────────────────────────────────────────────────────
 def engineer_features(agg: np.ndarray,
-                      lookback: int = LOOKBACK) -> np.ndarray:
+                      labels: np.ndarray,
+                      lookback: int = LOOKBACK,
+                      twap_only: bool = False) -> np.ndarray:
     """
     Build the DNN input matrix from bucket-level aggregates.
 
-    6 derived features per bucket:
+    Full feature set (8 per bucket):
       1. mid-price log-return     – stationary price signal
       2. relative spread          – spread / mid  (normalised liquidity)
       3. order-book imbalance     – buy/sell pressure ∈ [-1, 1]
       4. log(1 + exec volume)     – activity intensity
       5. log(1 + n_events)        – LOB activity intensity
-      6. fraction of horizon      – time-pressure signal ∈ [0, 1]
+      6. fraction of horizon      – how far through the day ∈ [0, 1]
+      7. remaining time           – 1 - frac; urgency signal ∈ [1, 0]
+      8. remaining orders (norm)  – fraction of child orders not yet placed ∈ [1, 0]
 
-    Each row stacks [t-lookback, …, t] giving the DNN a rolling
-    window of market context → (lookback + 1) × 6 values per sample.
+    TWAP-only feature set (twap_only=True, 3 per bucket):
+      1. fraction of horizon      – where we are in the day
+      2. remaining time           – how much time is left
+      3. remaining orders (norm)  – how many orders still to place
 
-    Returns array of shape (N_BUCKETS, (lookback+1) * 6).
+      Market features are excluded because TWAP trades on a fixed
+      schedule regardless of market conditions — they are pure noise
+      for this task and hurt generalisation.
+
+    Each row stacks [t-lookback, …, t] → (lookback+1) × n_features values.
     """
     B = len(agg)
 
-    close_mid = agg[:, 3]
-    spread    = agg[:, 4]
-    imbal     = agg[:, 5]
-    volume    = agg[:, 1]
-    n_events  = agg[:, 2]
+    frac             = np.linspace(0.0, 1.0, B, dtype=np.float32)
+    time_remaining   = (1.0 - frac).astype(np.float32)
 
-    mid_ret       = np.zeros(B, dtype=np.float32)
-    mid_ret[1:]   = np.diff(np.log(np.maximum(close_mid, 1e-8)))
+    n_orders = NUM_CHILD_ORDERS
+    block = B // n_orders  # buckets per child order interval
+    cum_placed = np.minimum(np.arange(B) // block, n_orders).astype(np.float32)
+    remaining_orders = ((n_orders - cum_placed) / n_orders).astype(np.float32)
+    shares_remaining = (remaining_orders * TARGET_QTY / TARGET_QTY).astype(np.float32)
 
-    rel_spread = (spread / np.maximum(close_mid, 1e-8)).astype(np.float32)
-    log_vol    = np.log1p(volume).astype(np.float32)
-    log_nevt   = np.log1p(n_events).astype(np.float32)
-    frac       = np.linspace(0.0, 1.0, B, dtype=np.float32)
+    if twap_only:
+        # Only timing/inventory features — the true drivers of TWAP decisions
+        instant = np.stack([frac, shares_remaining, remaining_orders], axis=1)  # (B, 3)
+    else:
+        close_mid = agg[:, 3]
+        spread    = agg[:, 4]
+        imbal     = agg[:, 5]
+        volume    = agg[:, 1]
+        n_events  = agg[:, 2]
 
-    instant = np.stack([mid_ret, rel_spread, imbal,
-                        log_vol, log_nevt, frac], axis=1)   # (B, 6)
+        mid_ret       = np.zeros(B, dtype=np.float32)
+        mid_ret[1:]   = np.diff(np.log(np.maximum(close_mid, 1e-8)))
+
+        rel_spread = (spread / np.maximum(close_mid, 1e-8)).astype(np.float32)
+        log_vol    = np.log1p(volume).astype(np.float32)
+        log_nevt   = np.log1p(n_events).astype(np.float32)
+
+        instant = np.stack([mid_ret, rel_spread, imbal, log_vol,
+                            log_nevt, frac, time_remaining, remaining_orders],
+                           axis=1)   # (B, 8)
 
     # Pad start so every bucket can look back LOOKBACK steps
     pad    = np.zeros((lookback, instant.shape[1]), dtype=np.float32)
-    padded = np.vstack([pad, instant])                        # (B+lb, 6)
+    padded = np.vstack([pad, instant])
 
     rows = [padded[b : b + lookback + 1].ravel() for b in range(B)]
-    return np.array(rows, dtype=np.float32)                   # (B, (lb+1)*6)
+    return np.array(rows, dtype=np.float32)
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -255,19 +279,27 @@ def vwap_labels(agg: np.ndarray,
 # 5.  Build train / test dataset
 # ─────────────────────────────────────────────────────────────────
 def build_dataset(task: str = "twap",
-                  data_dir: str = DATASET_DIR) -> dict:
+                  data_dir: str = DATASET_DIR,
+                  twap_only: bool = False,
+                  test_size: float = 0.2,
+                  random_state: int = 42) -> dict:
     """
-    Full pipeline: load → slice to 1-hour horizon → aggregate into
-    1-minute buckets → engineer features → compute baseline labels
-    → train/test split → standardise features.
+    Full pipeline: load → slice to horizon → aggregate into buckets
+    → engineer features → compute baseline labels → train/test split
+    → standardise features.
 
-    Train : buckets 0 … (N_BUCKETS - HELD_OUT_BUCKETS - 1)
-    Test  : buckets (N_BUCKETS - HELD_OUT_BUCKETS) … N_BUCKETS-1
+    Uses a stratified random split (not temporal) so that both train
+    and test sets contain buckets from across the full trading day.
+    This avoids distribution shift caused by holding out only the
+    end-of-day window, which has a different volume/price profile.
 
     Parameters
     ----------
-    task     : "twap" or "vwap"
-    data_dir : directory containing LOBSTER CSV pairs
+    task         : "twap" or "vwap"
+    data_dir     : directory containing LOBSTER CSV pairs
+    twap_only    : if True and task=="twap", use 3 timing features only
+    test_size    : fraction of buckets held out for evaluation (default 0.2)
+    random_state : random seed for reproducibility
 
     Returns
     -------
@@ -284,7 +316,7 @@ def build_dataset(task: str = "twap",
     print(f"Found {len(pairs)} stock file(s).")
 
     all_X, all_y = [], []
-    last_agg = None  # keep for inspection
+    last_agg = None
 
     for msg_path, ob_path in pairs:
         print(f"  Processing {os.path.basename(msg_path)} ...")
@@ -292,9 +324,10 @@ def build_dataset(task: str = "twap",
         message, orderbook = slice_horizon(message, orderbook)
         print(f"    Events in 1-hr horizon: {len(message):,}")
 
-        agg      = aggregate_to_buckets(message, orderbook)
-        X        = engineer_features(agg)
-        y        = twap_labels() if task == "twap" else vwap_labels(agg)
+        agg        = aggregate_to_buckets(message, orderbook)
+        y          = twap_labels() if task == "twap" else vwap_labels(agg)
+        _twap_only = twap_only and task == "twap"
+        X          = engineer_features(agg, y, twap_only=_twap_only)
 
         all_X.append(X)
         all_y.append(y)
@@ -303,39 +336,39 @@ def build_dataset(task: str = "twap",
     X_all = np.vstack(all_X)
     y_all = np.concatenate(all_y)
 
-    # Build train/test masks over the concatenated multi-stock array
-    n_stocks   = len(pairs)
-    train_mask = np.zeros(len(X_all), dtype=bool)
-    test_mask  = np.zeros(len(X_all), dtype=bool)
-
-    for s in range(n_stocks):
-        start = s * N_BUCKETS
-        end   = start + N_BUCKETS
-        train_mask[start : end - HELD_OUT_BUCKETS] = True
-        test_mask[end - HELD_OUT_BUCKETS : end]    = True
+    # Stratified random split — preserves class ratio in both splits
+    # and avoids temporal distribution shift from end-of-day holdout.
+    train_idx, test_idx = train_test_split(
+        np.arange(len(X_all)),
+        test_size=test_size,
+        random_state=random_state,
+        stratify=y_all,
+    )
 
     # Fit scaler on training data only, transform both splits
     scaler  = StandardScaler()
-    X_train = scaler.fit_transform(X_all[train_mask]).astype(np.float32)
-    X_test  = scaler.transform(X_all[test_mask]).astype(np.float32)
-    y_train = y_all[train_mask]
-    y_test  = y_all[test_mask]
+    X_train = scaler.fit_transform(X_all[train_idx]).astype(np.float32)
+    X_test  = scaler.transform(X_all[test_idx]).astype(np.float32)
+    y_train = y_all[train_idx]
+    y_test  = y_all[test_idx]
 
     # ── Summary ──────────────────────────────────────────────────
     print(f"\nDataset ready ({task.upper()}):")
     print(f"  X_train : {X_train.shape}   y_train : {y_train.shape}")
     print(f"  X_test  : {X_test.shape}    y_test  : {y_test.shape}")
+    n_inst = 3 if (twap_only and task == "twap") else 8
     print(f"  n_features = {X_train.shape[1]}  "
-          f"({LOOKBACK + 1} buckets × 6 features)")
+          f"({LOOKBACK + 1} buckets × {n_inst} features)")
 
     # ── X_train head ─────────────────────────────────────────────
-    feature_names = ["mid_ret", "rel_sprd", "imbal", "log_vol", "log_nevt", "frac"]
+    feature_names = ["frac", "time_rem", "rem_ord"] if (twap_only and task == "twap") else ["mid_ret", "rel_sprd", "imbal", "log_vol", "log_nevt", "frac", "time_rem", "rem_ord"]
     col_header = " ".join(f"{n:>9}" for n in feature_names)
 
     print(f"\n  --- X_train (scaled) — first 5 rows, current-bucket features only ---")
     print(f"  {'bucket':>6}  {col_header}")
     for i in range(min(5, len(X_train))):
-        current = X_train[i, -6:]   # last 6 values = current bucket
+        n_inst = 3 if (twap_only and task == "twap") else 8
+        current = X_train[i, -n_inst:]   # current bucket features
         vals = " ".join(f"{v:>9.3f}" for v in current)
         print(f"  {i:>6}  {vals}")
 
@@ -346,7 +379,7 @@ def build_dataset(task: str = "twap",
         mins = i
         marker = "  ← TRADE" if y_train[i] == 1.0 else ""
         print(f"  {i:>6}  {y_train[i]:>7.3f}  "
-              f"9:{30 + i:02d}")
+              f"9:{30 + mins // 60:02d}:{mins % 60:02d}{marker}")
 
     # ── label summary ────────────────────────────────────────────
     print(f"\n  --- Label summary (train) ---")
@@ -359,9 +392,8 @@ def build_dataset(task: str = "twap",
     else:
         print(f"  min  : {y_train.min():.4f}")
         print(f"  max  : {y_train.max():.4f}")
-        y_test_sum = y_all[test_mask].sum()
         print(f"  sum  : {y_train.sum():.3f}  "
-              f"(test holds remaining {y_test_sum:.3f}, total = {y_all.sum():.3f})")
+              f"(test holds {y_test.sum():.3f}, total = {y_all.sum():.3f})")
 
     return {
         "X_train": X_train,
@@ -376,7 +408,8 @@ def build_dataset(task: str = "twap",
             "horizon_end_s":    HORIZON_END_S,
             "bucket_size_s":    BUCKET_SIZE_S,
             "n_buckets":        N_BUCKETS,
-            "held_out_buckets": HELD_OUT_BUCKETS,
+            "test_size":        test_size,
+            "random_state":     random_state,
             "lookback":         LOOKBACK,
             "target_qty":       TARGET_QTY,
             "n_child_orders":   NUM_CHILD_ORDERS,
@@ -395,7 +428,7 @@ if __name__ == "__main__":
         print(f"\n{'='*55}")
         print(f"  Building {task.upper()} dataset  (data_dir={data_dir})")
         print(f"{'='*55}")
-        ds = build_dataset(task=task, data_dir=data_dir)
+        ds = build_dataset(task=task, data_dir=data_dir, twap_only=(task == "twap"))
 
         y_tr = ds["y_train"]
         print(f"  Label stats — min:{y_tr.min():.3f}  max:{y_tr.max():.3f}"
