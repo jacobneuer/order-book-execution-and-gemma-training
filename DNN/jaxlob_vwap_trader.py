@@ -5,10 +5,9 @@ Extends JAXLOBTrader to implement Volume-Weighted Average Price strategies
 with real orderbook simulation using jaxlob.
 """
 
-import jax.numpy as jnp
 import numpy as np
-from typing import List, Tuple, Dict
-from jaxlob_integration import JAXLOBTrader, jaxlob_to_lobster_price, lobster_to_jaxlob_price, TradeMetrics
+from typing import List, Dict
+from jaxlob_integration import JAXLOBTrader, TradeMetrics
 
 
 class JaxLOBVWAPTrader(JAXLOBTrader):

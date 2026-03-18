@@ -13,7 +13,7 @@ jaxlob Message Array Schema (shape (8,), dtype int32):
   [5] order_id
   [6] time      (seconds)
   [7] time_ns   (nanoseconds)
-
+l
 jaxlob Order Side Array Schema (shape (nOrders, 6), dtype int32):
   col 0: price
   col 1: quantity
@@ -24,10 +24,9 @@ jaxlob Order Side Array Schema (shape (nOrders, 6), dtype int32):
   Unused slots filled with -1.
 """
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-from typing import Dict, Tuple, Optional, NamedTuple
+from typing import Dict, Tuple, NamedTuple
 from dataclasses import dataclass
 
 from jaxlob.gymnax_exchange.jaxob.JaxOrderBookArrays import (

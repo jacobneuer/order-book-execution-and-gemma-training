@@ -1,0 +1,3 @@
+[submodule "JaxMARL-HFT"]
+	path = JaxMARL-HFT
+	url = https://github.com/vmohl/JaxMARL-HFT
