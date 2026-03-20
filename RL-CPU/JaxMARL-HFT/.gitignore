@@ -106,7 +106,6 @@ saved_npz/
 
 test.py
 
-data/*
 scratch/*
 lob_bench/*
 debug_output/*
