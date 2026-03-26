@@ -1014,11 +1014,11 @@ class ExecutionAgent():
 
 
     def _getActionMsgs_twap(self, action: jax.Array, world_state : WorldState, agent_state: ExecEnvState, agent_params: ExecEnvParams):
-        """Action function for the twap baseline action space
-            For now, assume only one possible action. 
-            Can expand later to allow for flavours of twap, or parametrised twap. 
-        0 = Execute TWAP Strategy with Aggressive Price (FT)
-        1 = Execute TWAP Strategy with Passive Price (NT)
+        """TWAP schedule with binary participation each step.
+
+        0 = HOLD — no orders (skip this step's slice).
+        1 = BUY/EXECUTE — place the full TWAP slice for this step at far touch
+            (aggressive: buy at best ask / sell at best bid for sell tasks).
        """
 
         def quant_callback(x,steps):
@@ -1067,18 +1067,9 @@ class ExecutionAgent():
             best_ask, best_bid
         )
 
-        quant_array = jnp.array([
-                [1, 0],  # FT
-                [0, 1],  # NT
-            ])
-
-
-
-        quants=quant_array[action,:]*quant_this_step
-
-
-
-        quants = quants.flatten() #Flatten the array to 1D
+        qty = jnp.where(action == 1, quant_this_step, 0).astype(jnp.int32)
+        # Two message slots (FT, NT); only far touch is used when trading.
+        quants = jnp.array([qty, 0], dtype=jnp.int32).flatten()
         #----03 get the rest of the message----#
         types = jnp.ones((self.cfg.num_action_messages_by_agent,), jnp.int32)
         sides = (1 - agent_state.is_sell_task*2) * jnp.ones((self.cfg.num_action_messages_by_agent,), jnp.int32)
@@ -1094,9 +1085,6 @@ class ExecutionAgent():
         #jax.debug.print("quants:{}",quants)
         #jax.debug.print("quants left:{}",quant_left)
         #jax.debug.print("total quant:{}",total_quant)
-        #jax.debug.print("quant_array of 0:{}",quant_array[0,:])
-        #jax.debug.print("quant_array of 0:{}",quant_array[1,:])
-
 
         #--make arrays--#
         quants=jnp.array(quants)
@@ -1128,13 +1116,12 @@ class ExecutionAgent():
         and executes trades to match the cumulative target implied by that profile.
 
         The RL policy does NOT decide how much to trade — that is determined
-        by the schedule. Instead, it decides HOW to execute the slice:
+        by the schedule. Each step it only chooses whether to trade this slice:
 
-            action = 0 → execute aggressively (far touch)
-            action = 1 → execute passively (near touch)
+            action = 0 → HOLD (no orders this step)
+            action = 1 → execute the scheduled slice at far touch (aggressive)
 
-        This mirrors real-world execution algorithms:
-            schedule (VWAP) + learned execution strategy (RL).
+        For buy tasks this is effectively BUY vs HOLD; for sell tasks, sell vs HOLD.
         """
 
         # ============================================================
@@ -1227,19 +1214,11 @@ class ExecutionAgent():
         )
 
         # ============================================================
-        # 6) Map action → quantity distribution
+        # 6) HOLD vs execute scheduled slice at far touch
         # ============================================================
 
-        # Two-action policy:
-        # action 0 → all quantity at far touch (aggressive)
-        # action 1 → all quantity at near touch (passive)
-        quant_array = jnp.array([
-            [1, 0],  # aggressive
-            [0, 1],  # passive
-        ], dtype=jnp.int32)
-
-        # Select quantity split based on action
-        quants = (quant_array[action, :] * quant_this_step).flatten().astype(jnp.int32)
+        qty = jnp.where(action == 1, quant_this_step, 0).astype(jnp.int32)
+        quants = jnp.array([qty, 0], dtype=jnp.int32).flatten()
 
         # ============================================================
         # 7) Build action messages for the exchange simulator

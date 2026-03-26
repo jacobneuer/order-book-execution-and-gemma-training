@@ -1,0 +1,28 @@
+# Same as ippo_rnn_JAXMARL_exec.yaml but with a non-empty SWEEP_PARAMETERS grid.
+# Use for W&B hyperparameter sweeps (wandb.sweep + wandb.agent), not for single runs.
+#
+#   python3 gymnax_exchange/jaxrl/MARL/ippo_rnn_JAXMARL.py --config-name=ippo_rnn_JAXMARL_exec_sweep
+#
+defaults:
+  - ippo_rnn_JAXMARL_exec
+  - _self_
+
+SWEEP_PARAMETERS:
+  LR:
+    values: [[0.001],[0.0001]]
+  GAE_LAMBDA:
+    values: [[0.999],[0.9999]]
+  GAMMA:
+    values: [[0.99],[0.999]]
+  NUM_MINIBATCHES:
+    values: [8,16]
+  SEED:
+    values: [42,37]
+  AGENT_CONFIGS:
+    parameters:
+      Execution:
+        parameters:
+          reward_lambda:
+            values: [0.0,0.3]
+          doom_price_penalty:
+            values: [5,10]

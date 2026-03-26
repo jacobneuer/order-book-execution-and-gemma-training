@@ -90,6 +90,32 @@ class ScannedRNN(nn.Module):
         cell = nn.GRUCell(features=hidden_size)
         return cell.initialize_carry(jax.random.PRNGKey(0), (batch_size, hidden_size))
     
+class ScannedLSTM(nn.Module):
+    @functools.partial(
+        nn.scan,
+        variable_broadcast="params",
+        in_axes=0,
+        out_axes=0,
+        split_rngs={"params": False},
+    )
+    @nn.compact
+    def __call__(self, carry, x):
+        """LSTM scan cell with per-step reset masking."""
+        c, h = carry
+        ins, resets = x
+
+        reset_mask = resets[:, jnp.newaxis]
+        c = jnp.where(reset_mask, jnp.zeros_like(c), c)
+        h = jnp.where(reset_mask, jnp.zeros_like(h), h)
+
+        new_carry, y = nn.LSTMCell(features=ins.shape[1])((c, h), ins)
+        return new_carry, y
+
+    @staticmethod
+    def initialize_carry(batch_size, hidden_size):
+        cell = nn.LSTMCell(features=hidden_size)
+        return cell.initialize_carry(jax.random.PRNGKey(0), (batch_size, hidden_size))
+
 class MultiActionOutputIndependant(nn.Module):
     action_dims: Sequence[int]
     config: Dict
@@ -269,6 +295,100 @@ class ActorCriticRNN(nn.Module):
         return hidden, pi, jnp.squeeze(critic, axis=-1)
 
 
+class ActorCriticRNNDeepEmbed(nn.Module):
+    """GRU-based actor-critic with a deeper (2-layer) observation embedding."""
+
+    action_dim: Sequence[int]
+    config: Dict
+
+    @nn.compact
+    def __call__(self, hidden, x):
+        obs, dones = x
+
+        embedding = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(obs)
+        embedding = nn.relu(embedding)
+        embedding = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(embedding)
+        embedding = nn.relu(embedding)
+
+        rnn_in = (embedding, dones)
+        hidden, embedding = ScannedRNN()(hidden, rnn_in)
+
+        critic = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(2), bias_init=constant(0.0)
+        )(embedding)
+        critic = nn.relu(critic)
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(critic)
+
+        actor_mean = nn.Dense(
+            self.config["GRU_HIDDEN_DIM"], kernel_init=orthogonal(2), bias_init=constant(0.0)
+        )(embedding)
+        actor_mean = nn.relu(actor_mean)
+
+        action_dim = self.action_dim
+        if isinstance(action_dim, (list, tuple)) and len(action_dim) == 1:
+            action_dim = action_dim[0]
+
+        if isinstance(action_dim, int):
+            pi = SingleActionOutput(action_dim=action_dim, config=self.config)(actor_mean)
+        elif isinstance(action_dim, (list, tuple)) and self.config.get("AUTOREGRESSIVE", True):
+            pi = MultiActionOutputAutoregressive(action_dims=action_dim, config=self.config)(actor_mean)
+        elif isinstance(action_dim, (list, tuple)):
+            pi = MultiActionOutputIndependant(action_dims=action_dim, config=self.config)(actor_mean)
+        else:
+            raise ValueError("action_dims must be int or list/tuple for ActorCriticRNNDeepEmbed.")
+
+        return hidden, pi, jnp.squeeze(critic, axis=-1)
+
+
+class ActorCriticLSTM(nn.Module):
+    """LSTM-based actor-critic (same heads as ActorCriticRNN)."""
+
+    action_dim: Sequence[int]
+    config: Dict
+
+    @nn.compact
+    def __call__(self, hidden, x):
+        obs, dones = x
+
+        embedding = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(obs)
+        embedding = nn.relu(embedding)
+
+        rnn_in = (embedding, dones)
+        hidden, embedding = ScannedLSTM()(hidden, rnn_in)
+
+        critic = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(2), bias_init=constant(0.0)
+        )(embedding)
+        critic = nn.relu(critic)
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(critic)
+
+        actor_mean = nn.Dense(
+            self.config["GRU_HIDDEN_DIM"], kernel_init=orthogonal(2), bias_init=constant(0.0)
+        )(embedding)
+        actor_mean = nn.relu(actor_mean)
+
+        action_dim = self.action_dim
+        if isinstance(action_dim, (list, tuple)) and len(action_dim) == 1:
+            action_dim = action_dim[0]
+
+        if isinstance(action_dim, int):
+            pi = SingleActionOutput(action_dim=action_dim, config=self.config)(actor_mean)
+        elif isinstance(action_dim, (list, tuple)) and self.config.get("AUTOREGRESSIVE", True):
+            pi = MultiActionOutputAutoregressive(action_dims=action_dim, config=self.config)(actor_mean)
+        elif isinstance(action_dim, (list, tuple)):
+            pi = MultiActionOutputIndependant(action_dims=action_dim, config=self.config)(actor_mean)
+        else:
+            raise ValueError("action_dims must be int or list/tuple for ActorCriticLSTM.")
+
+        return hidden, pi, jnp.squeeze(critic, axis=-1)
+
+
 class ActorCriticMLP(nn.Module):
     """MLP actor-critic with separate actor and critic networks (no shared trunk).
     Maintains the same call signature as ActorCriticRNN for drop-in compatibility:
@@ -308,6 +428,101 @@ class ActorCriticMLP(nn.Module):
         critic = nn.Dense(self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0))(critic)
         critic = nn.relu(critic)
         critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(critic)
+
+        return hidden, pi, jnp.squeeze(critic, axis=-1)
+
+
+class ActorCriticMLPDeep(nn.Module):
+    """Deeper MLP actor-critic (no recurrence).
+
+    Architecture: 3-layer MLP for both actor and critic.
+    """
+
+    action_dim: Sequence[int]
+    config: Dict
+
+    @nn.compact
+    def __call__(self, hidden, x):
+        obs, dones = x
+
+        # Actor path (3-layer MLP)
+        actor = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(obs)
+        actor = nn.relu(actor)
+        actor = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(actor)
+        actor = nn.relu(actor)
+        actor = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(actor)
+        actor = nn.relu(actor)
+
+        action_dim = self.action_dim
+        if isinstance(action_dim, (list, tuple)) and len(action_dim) == 1:
+            action_dim = action_dim[0]
+
+        if isinstance(action_dim, int):
+            pi = SingleActionOutput(action_dim=action_dim, config=self.config)(actor)
+        elif isinstance(action_dim, (list, tuple)):
+            pi = MultiActionOutputIndependant(action_dims=action_dim, config=self.config)(actor)
+        else:
+            raise ValueError("action_dim must be int or list/tuple for ActorCriticMLPDeep.")
+
+        # Critic path (3-layer MLP)
+        critic = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(obs)
+        critic = nn.relu(critic)
+        critic = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(critic)
+        critic = nn.relu(critic)
+        critic = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(critic)
+        critic = nn.relu(critic)
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(critic)
+
+        return hidden, pi, jnp.squeeze(critic, axis=-1)
+
+
+class ActorCriticMLPSharedTrunk(nn.Module):
+    """MLP with shared trunk (no recurrence).
+
+    Shared trunk is a 2-layer MLP; actor head maps trunk features to actions,
+    critic maps trunk features to a scalar value.
+    """
+
+    action_dim: Sequence[int]
+    config: Dict
+
+    @nn.compact
+    def __call__(self, hidden, x):
+        obs, dones = x
+
+        trunk = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(obs)
+        trunk = nn.relu(trunk)
+        trunk = nn.Dense(
+            self.config["FC_DIM_SIZE"], kernel_init=orthogonal(jnp.sqrt(2)), bias_init=constant(0.0)
+        )(trunk)
+        trunk = nn.relu(trunk)
+
+        action_dim = self.action_dim
+        if isinstance(action_dim, (list, tuple)) and len(action_dim) == 1:
+            action_dim = action_dim[0]
+
+        if isinstance(action_dim, int):
+            pi = SingleActionOutput(action_dim=action_dim, config=self.config)(trunk)
+        elif isinstance(action_dim, (list, tuple)):
+            pi = MultiActionOutputIndependant(action_dims=action_dim, config=self.config)(trunk)
+        else:
+            raise ValueError("action_dim must be int or list/tuple for ActorCriticMLPSharedTrunk.")
+
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(trunk)
 
         return hidden, pi, jnp.squeeze(critic, axis=-1)
 
@@ -583,9 +798,19 @@ def make_train(config, warmstart_params=None):
         num_agents_of_instance_list = []
         init_dones_agents = []
         for i, instance in enumerate(env.instance_list):
-            if config.get("NETWORK_TYPE", "rnn") == "mlp":
+            network_type = config.get("NETWORK_TYPE", "rnn")
+            if network_type == "mlp":
                 network = ActorCriticMLP(env.action_spaces[i].n, config=config)
+            elif network_type == "mlp_deep":
+                network = ActorCriticMLPDeep(env.action_spaces[i].n, config=config)
+            elif network_type == "mlp_shared":
+                network = ActorCriticMLPSharedTrunk(env.action_spaces[i].n, config=config)
+            elif network_type == "rnn_lstm":
+                network = ActorCriticLSTM(env.action_spaces[i].n, config=config)
+            elif network_type == "rnn_gru_deep_embed":
+                network = ActorCriticRNNDeepEmbed(env.action_spaces[i].n, config=config)
             else:
+                # Default: GRU-based recurrent policy/value net.
                 network = ActorCriticRNN(env.action_spaces[i].n, config=config)
             rng, _rng = jax.random.split(rng)
             init_x = (
@@ -597,7 +822,10 @@ def make_train(config, warmstart_params=None):
             )
 
             # FIXME: very unsure about this, why is it NUM_ENVS and not NUM_ACTORS?
-            init_hstate = ScannedRNN.initialize_carry(config["NUM_ENVS"], config["GRU_HIDDEN_DIM"])
+            if network_type == "rnn_lstm":
+                init_hstate = ScannedLSTM.initialize_carry(config["NUM_ENVS"], config["GRU_HIDDEN_DIM"])
+            else:
+                init_hstate = ScannedRNN.initialize_carry(config["NUM_ENVS"], config["GRU_HIDDEN_DIM"])
             network_params = network.init(_rng, init_hstate, init_x)
             if config["ANNEAL_LR"][i]:
                 tx = optax.chain(
@@ -619,7 +847,10 @@ def make_train(config, warmstart_params=None):
                 params=network_params,
                 tx=tx,
             )
-            init_hstate = ScannedRNN.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"])
+            if network_type == "rnn_lstm":
+                init_hstate = ScannedLSTM.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"])
+            else:
+                init_hstate = ScannedRNN.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"])
 
             # Instead of appending dicts, maintain separate lists for each attribute
             hstates.append(init_hstate)
@@ -797,7 +1028,7 @@ def make_train(config, warmstart_params=None):
                             # RERUN NETWORK
                             _, pi, value = train_state.apply_fn(
                                 params,
-                                init_hstate.squeeze(),
+                                jax.tree.map(lambda x: x.reshape((-1, x.shape[-1])), init_hstate),
                                 (traj_batch.obs, traj_batch.done),
                             )
                             log_prob = pi.log_prob(traj_batch.action)
@@ -866,8 +1097,12 @@ def make_train(config, warmstart_params=None):
                     rng, _rng = jax.random.split(rng)
 
                     # adding an additional "fake" dimensionality to perform minibatching correctly
-                    init_hstate = jnp.reshape(
-                        init_hstate, (1, config["NUM_ACTORS_PERTYPE"][i], -1)
+                    # init_hstate can be either a single array (GRU) or a tuple of arrays (LSTM carry).
+                    init_hstate = jax.tree.map(
+                        lambda x: jnp.reshape(
+                            x, (1, config["NUM_ACTORS_PERTYPE"][i], -1)
+                        ),
+                        init_hstate,
                     )
                     batch = (
                         init_hstate,
@@ -898,7 +1133,7 @@ def make_train(config, warmstart_params=None):
                     )
                     update_state = (
                         train_state,
-                        init_hstate.squeeze(),
+                        jax.tree.map(lambda x: x.squeeze(), init_hstate),
                         traj_batch,
                         advantages,
                         targets,
@@ -1032,7 +1267,14 @@ def make_train(config, warmstart_params=None):
                 eval_hstates=[]
                 init_dones_agents_eval=[]
                 for i, train_state in enumerate(train_states):
-                    eval_hstates.append(ScannedRNN.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"]))
+                    if config.get("NETWORK_TYPE", "rnn") == "rnn_lstm":
+                        eval_hstates.append(
+                            ScannedLSTM.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"])
+                        )
+                    else:
+                        eval_hstates.append(
+                            ScannedRNN.initialize_carry(config["NUM_ACTORS_PERTYPE"][i], config["GRU_HIDDEN_DIM"])
+                        )
                     init_dones_agents_eval.append(jnp.zeros((config["NUM_ACTORS_PERTYPE"][i]), dtype=bool))
 
 

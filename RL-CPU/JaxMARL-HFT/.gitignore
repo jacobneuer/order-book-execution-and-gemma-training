@@ -43,6 +43,7 @@ note.md
 results_file**
 
 *.png
+*.csv
 *.npy
 *.nfs*
 

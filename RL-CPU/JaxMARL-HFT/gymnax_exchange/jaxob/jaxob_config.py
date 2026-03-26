@@ -153,7 +153,7 @@ class Execution_EnvironmentConfig():
 
     # Real Parameters
     task: str = "random"  # options: "random", "buy", "sell"
-    action_space: str = "fixed_quants_complex"  # options: "fixed_quants", "fixed_prices", "fixed_quants_complex", "simplest_case", "fixed_quants_1msg", "execute_hold"
+    action_space: str = "fixed_quants_complex"  # options: "fixed_quants", "fixed_prices", "fixed_quants_complex", "simplest_case", "fixed_quants_1msg", "execute_hold", "twap", "vwap" (twap/vwap: 0=HOLD, 1=execute slice at far touch)
     observation_space: str = "engineered"  # options: "engineered", "basic", "simplest_case"
     reward_function: str = "normal"  # options: "normal", "finish_fast", "simplest_case", "vwap_tracking"
     benchmark_type: str = "advantage"  # options: "advantage", "vwap_tracking"

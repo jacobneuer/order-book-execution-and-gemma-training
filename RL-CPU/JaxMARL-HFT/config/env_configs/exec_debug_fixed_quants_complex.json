@@ -14,7 +14,7 @@
     "alphatradePath": "/Users/yaacovneuer/CompSci/ML-Capstone/RL-CPU/JaxMARL-HFT",
     "dataPath": "/Users/yaacovneuer/CompSci/ML-Capstone/RL-CPU/JaxMARL-HFT/data",
     "stock": "AAPL",
-    "timePeriod": "2012",
+    "timePeriod": "aapl_mixed_sessions",
     "n_data_msg_per_step": 100,
     "window_selector": -1,
     "ep_type": "fixed_steps",
