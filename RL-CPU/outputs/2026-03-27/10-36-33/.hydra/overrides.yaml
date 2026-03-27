@@ -1,0 +1,11 @@
+- WANDB_MODE=disabled
+- SWEEP_PARAMETERS=null
+- CALC_EVAL=True
+- Timing=False
+- TOTAL_TIMESTEPS=16
+- NUM_ENVS=2
+- NUM_STEPS=4
+- NUM_STEPS_EVAL=4
+- TimePeriod=aapl_train
+- EvalTimePeriod=aapl_eval_holdout
+- ENV_CONFIG=/Users/yaacovneuer/CompSci/ML-Capstone/RL-CPU/JaxMARL-HFT/config/env_configs/exec_debug_fixed_quants_complex.json

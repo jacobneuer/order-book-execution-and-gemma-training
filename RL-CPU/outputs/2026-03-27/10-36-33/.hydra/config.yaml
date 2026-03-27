@@ -1,0 +1,43 @@
+LR:
+- 0.001
+NUM_ENVS: 2
+NUM_STEPS: 4
+NUM_STEPS_EVAL: 4
+GRU_HIDDEN_DIM: 128
+FC_DIM_SIZE: 128
+NETWORK_TYPE: rnn
+TOTAL_TIMESTEPS: 16
+UPDATE_EPOCHS: 2
+NUM_MINIBATCHES: 4
+GAMMA:
+- 0.99
+GAE_LAMBDA:
+- 0.9999
+CLIP_EPS: 0.2
+SCALE_CLIP_EPS:
+- false
+ENT_COEF:
+- 0.001
+VF_COEF:
+- 5.0e-05
+MAX_GRAD_NORM:
+- 0.5
+ACTIVATION:
+- relu
+ENV_NAME: JAXMARL-SingleExec-v0
+NUM_AGENTS_PER_TYPE:
+- 1
+SEED: 2
+N_DEVICES: 1
+ENV_CONFIG: /Users/yaacovneuer/CompSci/ML-Capstone/RL-CPU/JaxMARL-HFT/config/env_configs/exec_debug_fixed_quants_complex.json
+ANNEAL_LR:
+- false
+ENTITY: jneuer
+PROJECT: jaxmarl-exec-twap-vwap
+WANDB_MODE: disabled
+SWEEP_PARAMETERS: null
+CALC_EVAL: true
+TimePeriod: aapl_train
+EvalTimePeriod: aapl_eval_holdout
+Calculate Baseline: false
+Timing: false

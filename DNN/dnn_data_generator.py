@@ -265,6 +265,11 @@ class JaxLOBDataGenerator:
         cumulative_volume = 0.0
         orders_done = 0
 
+        # Recompute window-relative volume features so they match the labels
+        window_cum_vol = np.cumsum(volumes[:total_steps])
+        window_total_vol = window_cum_vol[-1] if window_cum_vol[-1] > 0 else 1.0
+        window_cum_vol_frac = window_cum_vol / window_total_vol
+
         for i in range(total_steps):
             if orders_done >= n_trades:
                 break
@@ -279,10 +284,13 @@ class JaxLOBDataGenerator:
                 labels[i] = 1
                 orders_done += 1
 
+            time_prog = i / max(1, total_steps - 1)
             steps_remaining = total_steps - i
             orders_remaining = n_trades - orders_done
-            feats[i, 14] = i / max(1, total_steps - 1)
+            feats[i, 14] = time_prog
             feats[i, 15] = orders_remaining / max(1, steps_remaining)
+            feats[i, 27] = window_cum_vol_frac[i]
+            feats[i, 29] = window_cum_vol_frac[i] - time_prog
 
         return feats, labels
     
@@ -293,7 +301,8 @@ class JaxLOBDataGenerator:
         strategies: List[str] = None,
         window_sizes: List[int] = None,
         trade_counts: List[int] = None,
-        stride: int = None
+        stride: int = None,
+        subsample: int = 1,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Generate complete dataset from multiple LOBSTER files using sliding windows.
         
@@ -304,6 +313,7 @@ class JaxLOBDataGenerator:
             window_sizes: Different time horizons for diversity
             trade_counts: Different total_trades values for diversity
             stride: Step between sliding windows (default: window_size // 2)
+            subsample: Keep every Nth row from raw data (reduces memory)
             
         Returns:
             (features_array, labels_array)
@@ -325,23 +335,26 @@ class JaxLOBDataGenerator:
                 continue
             
             try:
-                message = np.genfromtxt(msg_file, delimiter=",")
-                orderbook = np.genfromtxt(ob_file, delimiter=",")
+                orderbook = np.loadtxt(ob_file, delimiter=",")
+                message = np.loadtxt(msg_file, delimiter=",")
                 
-                if len(message.shape) == 1:
-                    message = message.reshape(1, -1)
-                if len(orderbook.shape) == 1:
+                if orderbook.ndim == 1:
                     orderbook = orderbook.reshape(1, -1)
+                if message.ndim == 1:
+                    message = message.reshape(1, -1)
+
+                if subsample > 1:
+                    orderbook = orderbook[::subsample]
+                    message = message[::subsample]
                 
                 if self.verbose:
-                    print(f"Loaded {ob_file}: {orderbook.shape}")
+                    print(f"Loaded {ob_file}: {orderbook.shape}"
+                          + (f" (subsampled {subsample}x)" if subsample > 1 else ""))
                 
-                # Precompute features for entire orderbook ONCE
                 if self.verbose:
                     print("  Precomputing features (vectorized)...")
                 precomputed = self._precompute_orderbook_features(orderbook, message)
                 
-                # Generate examples with sliding windows for diversity
                 total_windows = 0
                 for ws in window_sizes:
                     step_size = stride if stride is not None else max(1, ws // 2)
@@ -358,6 +371,8 @@ class JaxLOBDataGenerator:
                                 all_features.append(feats)
                                 all_labels.append(labs)
                                 total_windows += 1
+
+                del precomputed, orderbook, message
                 
                 if self.verbose:
                     print(f"  Generated {total_windows} windows")

@@ -2,19 +2,21 @@
 JAXLOB DNN TRAINING RESULTS
 ============================================================
 
-Dataset Size: 1033950 samples
-Train/Val/Test Split: 723765/155092/155093 (chronological)
-Label Distribution: 0=969629, 1=64321
+Train split: aapl_train (9 days)
+Eval split:  aapl_eval_holdout (2 days)
 
+Train samples: 1,312,230
+Val samples:   231,570
+Test samples:  483,000
 Features: 30
-Class Weights: HOLD=0.7360, EXECUTE=2.5500
+Class Weights: HOLD=0.7230, EXECUTE=3.3921
 Focal Loss gamma: 2.0
-Best Val PR-AUC: 0.29666920543014863
-Decision Threshold (selected on val): 0.55
+Best Val PR-AUC: 0.30847536045031204
+Decision Threshold: 0.45
 
-Test Metrics:
-  Accuracy: 0.9668
-  Precision: 0.6838
-  Recall: 0.1476
-  F1-Score: 0.2427
-  PR-AUC: 0.2626
+Test (Holdout) Metrics:
+  Accuracy:  0.9427
+  Precision: 0.3519
+  Recall:    0.3841
+  F1-Score:  0.3673
+  PR-AUC:    0.3474

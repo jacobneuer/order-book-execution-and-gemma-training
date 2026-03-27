@@ -133,6 +133,22 @@ class DNNExecutionPredictor:
         bids = orderbook[:horizon, bc]
         mid_prices = (asks + bids) / 2.0
         return float(np.mean(mid_prices))
+
+    def compute_vwap_target(
+        self, message: np.ndarray, time_horizon: int, fallback_price: float
+    ) -> float:
+        """Compute VWAP target from message data (volume-weighted trade price)."""
+        if message is None or message.ndim < 2 or message.shape[1] <= 4:
+            return float(fallback_price)
+
+        n = min(time_horizon, len(message))
+        vols = message[:n, 3].astype(np.float64, copy=False)
+        prices = message[:n, 4].astype(np.float64, copy=False)
+
+        total_vol = float(np.sum(vols))
+        if total_vol <= 0:
+            return float(np.mean(prices)) if len(prices) else float(fallback_price)
+        return float(np.sum(prices * vols) / total_vol)
     
     def compute_execution_metrics(
         self,
@@ -168,6 +184,7 @@ class DNNExecutionPredictor:
         order_size: int = 100,
         verbose: bool = False,
         message: np.ndarray = None,
+        benchmark: str = "vwap",
     ) -> TradeMetrics:
         """Run a DNN-guided execution schedule and report end-of-run slippage.
 
@@ -237,8 +254,14 @@ class DNNExecutionPredictor:
             if verbose:
                 print(f"[DNN] Step {step}: EXECUTE at {exec_price:.6f} "
                       f"(conf={confidence:.4f})")
-        
-        target_price = self.compute_twap_target(orderbook, time_horizon=n)
+
+        twap_mid = self.compute_twap_target(orderbook, time_horizon=n)
+        if benchmark.lower() == "vwap":
+            target_price = self.compute_vwap_target(
+                msg_window, time_horizon=n, fallback_price=twap_mid
+            )
+        else:
+            target_price = twap_mid
         metrics = self.compute_execution_metrics(executed_prices, target_price, order_size)
         
         print("\nDNN Execution Summary:")
@@ -246,63 +269,106 @@ class DNNExecutionPredictor:
         print(f"Trades:    {metrics.num_trades}/{max_trades}")
         if executed_steps:
             print(f"Steps:     {executed_steps}")
-        print(f"Target:    ${metrics.target_price:.6f}")
+        print(f"Target:    ${metrics.target_price:.6f} ({benchmark.upper()})")
         print(f"Executed:  ${metrics.avg_execution_price:.6f}")
         print(format_slippage_report(metrics, direction))
         
         return metrics
 
 
+def run_vwap_baseline(orderbook, message, time_horizon, direction="BUY",
+                      total_qty=500, order_size=100):
+    """Run deterministic VWAP baseline for comparison."""
+    from jaxlob_vwap_trader import JaxLOBVWAPTrader
+    trader = JaxLOBVWAPTrader(
+        direction=direction,
+        total_qty=total_qty,
+        order_size=order_size,
+        time_horizon=time_horizon,
+        verbose=False,
+    )
+    prices = trader.simulate_vwap_with_lob(message, orderbook, strategy="deterministic")
+    target = trader.compute_vwap_target(message)
+    metrics = trader.compute_metrics(target)
+    return metrics, trader.execution_steps
+
+
+def run_comparison(ob_file, msg_file, predictor, horizons=None, subsample=10):
+    """Run DNN vs VWAP on one data file and print side-by-side results."""
+    if horizons is None:
+        horizons = [500, 1000, 2000]
+
+    orderbook = np.loadtxt(ob_file, delimiter=",")
+    message = np.loadtxt(msg_file, delimiter=",")
+    if orderbook.ndim == 1:
+        orderbook = orderbook.reshape(1, -1)
+    if message.ndim == 1:
+        message = message.reshape(1, -1)
+
+    if subsample > 1:
+        orderbook = orderbook[::subsample]
+        message = message[::subsample]
+
+    fname = os.path.basename(ob_file)
+    print(f"\n{'='*60}")
+    print(f"  {fname}  ({len(orderbook):,} rows)")
+    print(f"{'='*60}")
+
+    for horizon in horizons:
+        if horizon > len(orderbook):
+            continue
+
+        print(f"\n  --- Horizon: {horizon} steps ---")
+
+        dnn_metrics = predictor.run_execution(
+            orderbook, direction="BUY", time_horizon=horizon,
+            total_qty=500, order_size=100, verbose=False, message=message,
+            benchmark="vwap",
+        )
+
+        vwap_metrics, vwap_steps = run_vwap_baseline(
+            orderbook, message, time_horizon=horizon,
+        )
+
+        print(f"  {'':20s} {'DNN':>12s}   {'VWAP':>12s}")
+        print(f"  {'Trades':20s} {dnn_metrics.num_trades:>12d}   {vwap_metrics.num_trades:>12d}")
+        print(f"  {'Avg Price':20s} {dnn_metrics.avg_execution_price:>12.2f}   {vwap_metrics.avg_execution_price:>12.2f}")
+        print(f"  {'Target (VWAP)':20s} {dnn_metrics.target_price:>12.2f}   {vwap_metrics.target_price:>12.2f}")
+        print(f"  {'Slippage (bps)':20s} {dnn_metrics.slippage_bps:>+12.2f}   {vwap_metrics.slippage_bps:>+12.2f}")
+
+        if dnn_metrics.num_trades > 0 and vwap_metrics.num_trades > 0:
+            diff = dnn_metrics.slippage_bps - vwap_metrics.slippage_bps
+            print(f"  {'DNN vs VWAP':20s} {diff:>+12.2f} bps")
+
+
 if __name__ == "__main__":
     import os
+    from train_dnn import discover_data_root
 
-    data_dir = os.path.abspath(os.path.join(
-        os.path.dirname(__file__), "..", "Gemini_TWAP_VWAP", "dataset",
-    ))
-    ob_file = os.path.join(
-        data_dir, "AMZN_2012-06-21_34200000_57600000_orderbook_1.csv",
-    )
-    msg_file = os.path.join(
-        data_dir, "AMZN_2012-06-21_34200000_57600000_message_1.csv",
-    )
+    print("\n" + "=" * 60)
+    print("DNN vs VWAP SLIPPAGE COMPARISON")
+    print("=" * 60)
 
     try:
         predictor = DNNExecutionPredictor("results/dnn_model.pkl")
+    except FileNotFoundError:
+        print("Model not trained yet. Run: python train_dnn.py")
+        raise SystemExit(1)
 
-        if os.path.exists(ob_file):
-            orderbook = np.genfromtxt(ob_file, delimiter=",")
-            message = None
-            if os.path.exists(msg_file):
-                message = np.genfromtxt(msg_file, delimiter=",")
-                if message.ndim == 1:
-                    message = message.reshape(1, -1)
-            print(f"Loaded orderbook: {orderbook.shape}")
-            if message is not None:
-                print(f"Loaded message:   {message.shape}")
+    splits = discover_data_root("data/rawLOBSTER")
+    eval_key = None
+    for key in splits:
+        lower = key.lower()
+        if "eval" in lower or "holdout" in lower or "test" in lower:
+            eval_key = key
+            break
 
-            decision, conf = predictor.predict_from_orderbook(
-                orderbook, step=50, return_confidence=True, message=message,
-            )
-            print(f"Decision at step 50: {'EXECUTE' if decision == 1 else 'HOLD'}, "
-                  f"Confidence: {conf:.4f}")
+    if eval_key is None:
+        print("No eval/holdout data found under data/rawLOBSTER/")
+        raise SystemExit(1)
 
-            for horizon in [100, 500, 1000]:
-                if horizon > len(orderbook):
-                    continue
-                print(f"\n{'='*50}")
-                print(f"Time horizon: {horizon} steps")
-                print(f"{'='*50}")
-                predictor.run_execution(
-                    orderbook,
-                    direction="BUY",
-                    time_horizon=horizon,
-                    total_qty=500,
-                    order_size=100,
-                    verbose=True,
-                    message=message,
-                )
-        else:
-            print(f"Orderbook not found at {ob_file}")
+    eval_msgs, eval_obs = splits[eval_key]
+    print(f"\nEval data ({eval_key}): {len(eval_obs)} day(s)")
 
-    except FileNotFoundError as e:
-        print(f"Model not trained yet. Run: python train_dnn.py")
+    for msg_f, ob_f in zip(eval_msgs, eval_obs):
+        run_comparison(ob_f, msg_f, predictor, horizons=[500, 1000, 2000])

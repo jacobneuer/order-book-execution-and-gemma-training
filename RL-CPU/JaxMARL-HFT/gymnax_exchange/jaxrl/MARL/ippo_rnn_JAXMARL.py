@@ -1491,6 +1491,66 @@ def make_train(config, warmstart_params=None):
     return train
 
 
+def _extract_params_from_train_state_like(state_obj):
+    """Extract params from a restored train-state-like object."""
+    if hasattr(state_obj, "params"):
+        return state_obj.params
+    if isinstance(state_obj, dict) and "params" in state_obj:
+        return state_obj["params"]
+    raise ValueError(f"Could not extract params from object of type {type(state_obj)}")
+
+
+def _load_warmstart_param_overrides(config):
+    """Load warmstart params from a checkpoint directory if configured.
+
+    Expected checkpoint structure matches this trainer's saved checkpoints:
+    {'model': [train_state_per_agent_type, ...], 'metrics': {...}}
+    """
+    warmstart_path = config.get("WARMSTART_PATH", None)
+    if warmstart_path in (None, "", "null"):
+        return None
+
+    warmstart_source = str(config.get("WARMSTART_SOURCE", "ppo")).lower()
+    if warmstart_source != "ppo":
+        raise ValueError(
+            f"Unsupported WARMSTART_SOURCE='{warmstart_source}'. "
+            "Currently only 'ppo' checkpoints are supported."
+        )
+
+    if not os.path.isdir(warmstart_path):
+        raise FileNotFoundError(f"WARMSTART_PATH does not exist or is not a directory: {warmstart_path}")
+
+    orbax_checkpointer = oxcp.PyTreeCheckpointer()
+    checkpoint_manager = oxcp.CheckpointManager(warmstart_path, orbax_checkpointer)
+    warmstart_step = config.get("WARMSTART_STEP", None)
+    if warmstart_step in ("", "null"):
+        warmstart_step = None
+    if warmstart_step is None:
+        warmstart_step = checkpoint_manager.latest_step()
+    if warmstart_step is None:
+        raise ValueError(f"No checkpoints found in WARMSTART_PATH: {warmstart_path}")
+
+    print(f"Loading warmstart checkpoint from {warmstart_path} at step {warmstart_step}")
+    restored_state = checkpoint_manager.restore(warmstart_step)
+
+    if not isinstance(restored_state, dict) or "model" not in restored_state:
+        raise ValueError(
+            "Warmstart checkpoint does not contain expected key 'model'. "
+            "Please provide a checkpoint directory produced by ippo_rnn_JAXMARL.py."
+        )
+
+    restored_models = restored_state["model"]
+    if not isinstance(restored_models, (list, tuple)):
+        raise ValueError(f"Expected restored_state['model'] to be list/tuple, got {type(restored_models)}")
+
+    warmstart_params = {}
+    for i, model_i in enumerate(restored_models):
+        params_i = _extract_params_from_train_state_like(model_i)
+        warmstart_params[i] = (lambda _network_params, p=params_i: p)
+    print(f"Prepared warmstart params for {len(warmstart_params)} agent type(s)")
+    return warmstart_params
+
+
 @hydra.main(version_base="1.3", config_path="../../../config/rl_configs", config_name="ippo_rnn_JAXMARL_exec")
 def main(config):
     try:
@@ -1552,7 +1612,8 @@ def main(config):
             start_time = time.time()
 
 
-        train_fun = make_train(wandb.config)
+        warmstart_params = _load_warmstart_param_overrides(wandb.config)
+        train_fun = make_train(wandb.config, warmstart_params=warmstart_params)
         out = train_fun(rng,run)
         # train_state = out['runner_state'][0] # runner_state.train_state
         # params = train_state.params

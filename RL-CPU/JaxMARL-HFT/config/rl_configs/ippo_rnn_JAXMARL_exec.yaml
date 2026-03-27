@@ -26,6 +26,9 @@
 "N_DEVICES": 1
 "ENV_CONFIG": "config/env_configs/exec_debug_fixed_quants_complex.json"
 "ANNEAL_LR": [False]
+"WARMSTART_PATH": null   # e.g. /abs/path/to/checkpoints/MARLCheckpoints/<project>/<run_dir>
+"WARMSTART_STEP": null   # null => latest step in WARMSTART_PATH
+"WARMSTART_SOURCE": "ppo"
 
 # WandB Params
 "ENTITY": "jneuer"
@@ -41,8 +44,8 @@ SWEEP_PARAMETERS: null
 
 # High-Level Params
 "CALC_EVAL" : True
-"TimePeriod" : "aapl_mixed_sessions"
-"EvalTimePeriod" : "aapl_mixed_sessions"
+"TimePeriod" : "aapl_train"
+"EvalTimePeriod" : "aapl_eval_holdout"
 "Calculate Baseline" : False
 "Timing" : True #False
 
