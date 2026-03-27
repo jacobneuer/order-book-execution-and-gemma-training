@@ -62,6 +62,27 @@ class TradeMetrics(NamedTuple):
     num_trades: int
 
 
+def signed_slippage_bps(metrics: TradeMetrics, direction: str) -> float:
+    """Return direction-aware slippage in bps.
+
+    Positive means worse execution; negative means better.
+    For BUY, higher execution vs target is worse.
+    For SELL, lower execution vs target is worse.
+    """
+    side = 1.0 if direction.upper() == "BUY" else -1.0
+    return side * metrics.slippage_bps
+
+
+def format_slippage_report(metrics: TradeMetrics, direction: str) -> str:
+    """Return a compact slippage report string."""
+    signed_bps = signed_slippage_bps(metrics, direction)
+    quality = "worse" if signed_bps > 0 else "better" if signed_bps < 0 else "flat"
+    return (
+        f"Slippage raw: {metrics.slippage_bps:+.2f} bps | "
+        f"direction-adjusted: {signed_bps:+.2f} bps ({quality})"
+    )
+
+
 class OrderMessage(NamedTuple):
     """Message structure compatible with jaxlob (8-element int32 array)."""
     msg_type: int    # 1=limit, 2=cancel, 4=market

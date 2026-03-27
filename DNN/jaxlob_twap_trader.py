@@ -7,7 +7,12 @@ with real orderbook simulation using jaxlob.
 
 import numpy as np
 from typing import List
-from jaxlob_integration import JAXLOBTrader, TradeMetrics
+from jaxlob_integration import JAXLOBTrader, TradeMetrics, format_slippage_report
+
+
+def _bid_col(ob: np.ndarray) -> int:
+    """Return the best-bid column index: 2 for 4-col data, 10 for full LOBSTER."""
+    return 2 if ob.shape[1] <= 10 else 10
 
 
 class JaxLOBTWAPTrader(JAXLOBTrader):
@@ -83,8 +88,9 @@ class JaxLOBTWAPTrader(JAXLOBTrader):
         # Simulate orderbook evolution
         for step in range(n):
             # Update mid-prices for analysis
-            ask_price = float(orderbook_data[step, 0])  # Best ask
-            bid_price = float(orderbook_data[step, 10])  # Best bid
+            bc = _bid_col(orderbook_data)
+            ask_price = float(orderbook_data[step, 0])
+            bid_price = float(orderbook_data[step, bc])
             mid_price = (ask_price + bid_price) / 2.0
             self.mid_prices.append(mid_price)
             
@@ -116,8 +122,9 @@ class JaxLOBTWAPTrader(JAXLOBTrader):
     
     def _get_adaptive_steps(self, orderbook_data: np.ndarray, n: int) -> set:
         """Get execution steps for adaptive strategy."""
+        bc = _bid_col(orderbook_data)
         ask_prices = orderbook_data[:n, 0]
-        bid_prices = orderbook_data[:n, 10]
+        bid_prices = orderbook_data[:n, bc]
         mid_prices = (ask_prices + bid_prices) / 2.0
         
         block_size = max(1, n // self.num_trades)
@@ -147,8 +154,9 @@ class JaxLOBTWAPTrader(JAXLOBTrader):
         Returns:
             TWAP price
         """
+        bc = _bid_col(orderbook)
         asks = orderbook[:self.time_horizon, 0]
-        bids = orderbook[:self.time_horizon, 10]
+        bids = orderbook[:self.time_horizon, bc]
         mid_prices = (asks + bids) / 2.0
         return float(np.mean(mid_prices))
     
@@ -201,14 +209,13 @@ class JaxLOBTWAPTrader(JAXLOBTrader):
 
 
 if __name__ == "__main__":
-    from jaxlob_base import JAXLOBBase
-    
     # Load data
     message_file = "../Gemini_TWAP_VWAP/dataset/AMZN_2012-06-21_34200000_57600000_message_1.csv"
     orderbook_file = "../Gemini_TWAP_VWAP/dataset/AMZN_2012-06-21_34200000_57600000_orderbook_1.csv"
     
     try:
-        message, orderbook = JAXLOBBase.load_lobster_data(message_file, orderbook_file)
+        message = np.genfromtxt(message_file, delimiter=",")
+        orderbook = np.genfromtxt(orderbook_file, delimiter=",")
         
         # Create trader
         trader = JaxLOBTWAPTrader(
@@ -225,7 +232,7 @@ if __name__ == "__main__":
         print(f"\nTWAP Even Execution:")
         print(f"Target:   ${metrics.target_price:.6f}")
         print(f"Executed: ${metrics.avg_execution_price:.6f}")
-        print(f"Slippage: {metrics.slippage_bps:.2f} bps")
+        print(format_slippage_report(metrics, trader.direction))
         
     except FileNotFoundError as e:
         print(f"Error: {e}")

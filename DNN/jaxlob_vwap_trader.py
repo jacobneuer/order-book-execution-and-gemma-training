@@ -7,7 +7,12 @@ with real orderbook simulation using jaxlob.
 
 import numpy as np
 from typing import List, Dict
-from jaxlob_integration import JAXLOBTrader, TradeMetrics
+from jaxlob_integration import JAXLOBTrader, TradeMetrics, format_slippage_report
+
+
+def _bid_col(ob: np.ndarray) -> int:
+    """Return the best-bid column index: 2 for 4-col data, 10 for full LOBSTER."""
+    return 2 if ob.shape[1] <= 10 else 10
 
 
 class JaxLOBVWAPTrader(JAXLOBTrader):
@@ -89,7 +94,7 @@ class JaxLOBVWAPTrader(JAXLOBTrader):
             if self.direction == "BUY":
                 exec_price = float(orderbook_data[step, 0])  # Best ask
             else:
-                exec_price = float(orderbook_data[step, 10])  # Best bid
+                exec_price = float(orderbook_data[step, _bid_col(orderbook_data)])
             
             # Determine if should execute based on strategy
             should_execute = False
@@ -220,20 +225,19 @@ class JaxLOBVWAPTrader(JAXLOBTrader):
         for strategy in ["deterministic", "causal", "adaptive"]:
             metrics = self.execute(message_data, orderbook_data, strategy)
             results[strategy] = metrics
-            print(f"\nVWAP {strategy.upper()}: Slippage {metrics.slippage_bps:.2f} bps")
+            print(f"\nVWAP {strategy.upper()}: {format_slippage_report(metrics, self.direction)}")
         
         return results
 
 
 if __name__ == "__main__":
-    from jaxlob_base import JAXLOBBase
-    
     # Load data
     message_file = "../Gemini_TWAP_VWAP/dataset/AMZN_2012-06-21_34200000_57600000_message_1.csv"
     orderbook_file = "../Gemini_TWAP_VWAP/dataset/AMZN_2012-06-21_34200000_57600000_orderbook_1.csv"
     
     try:
-        message, orderbook = JAXLOBBase.load_lobster_data(message_file, orderbook_file)
+        message = np.genfromtxt(message_file, delimiter=",")
+        orderbook = np.genfromtxt(orderbook_file, delimiter=",")
         
         # Create trader
         trader = JaxLOBVWAPTrader(
@@ -250,7 +254,7 @@ if __name__ == "__main__":
         print(f"\nVWAP Causal Execution:")
         print(f"Target:   ${metrics.target_price:.6f}")
         print(f"Executed: ${metrics.avg_execution_price:.6f}")
-        print(f"Slippage: {metrics.slippage_bps:.2f} bps")
+        print(format_slippage_report(metrics, trader.direction))
         
     except FileNotFoundError as e:
         print(f"Error: {e}")

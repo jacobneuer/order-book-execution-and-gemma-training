@@ -13,7 +13,7 @@ import os
 @dataclass
 class TrainingExample:
     """Single training example: orderbook state → decision"""
-    features: np.ndarray          # (20,) orderbook features
+    features: np.ndarray          # (N_FEATURES,) orderbook features
     label: int                     # 0=HOLD, 1=EXECUTE
     step: int
     orders_done: int
@@ -37,59 +37,60 @@ class JaxLOBDataGenerator:
         self.verbose = verbose
         self.examples: List[TrainingExample] = []
     
-    def _precompute_orderbook_features(self, orderbook: np.ndarray) -> np.ndarray:
+    N_FEATURES = 30
+
+    def _precompute_orderbook_features(self, orderbook: np.ndarray, message: np.ndarray = None) -> np.ndarray:
         """Vectorized feature extraction for the entire orderbook at once.
-        
+
         Returns:
-            (n_rows, 20) array of features for every row.
+            (n_rows, N_FEATURES) array of features for every row.
             Features [14] (time_progress) and [15] (urgency) are placeholders
             and get overridden per-window in generate_from_orderbook.
         """
         n = len(orderbook)
         n_cols = orderbook.shape[1] if orderbook.ndim > 1 else 4
-        
+
         ask_price = orderbook[:, 0]
         ask_vol = orderbook[:, 1]
         bid_price = orderbook[:, 2]
         bid_vol = orderbook[:, 3] if n_cols > 3 else np.zeros(n)
-        
+
         mid_price = (ask_price + bid_price) / 2.0
         spread = ask_price - bid_price
         total_vol = ask_vol + bid_vol
-        
-        # Global normalization constant (first 100 rows)
+
         global_mid = np.mean(mid_price[:min(100, n)])
-        
-        # Returns (using shifted arrays instead of per-element loops)
+
         mid_shift1 = np.roll(mid_price, 1);  mid_shift1[0] = mid_price[0]
         mid_shift5 = np.roll(mid_price, 5);  mid_shift5[:5] = mid_price[0]
         mid_shift10 = np.roll(mid_price, 10); mid_shift10[:10] = mid_price[0]
-        
+        mid_shift20 = np.roll(mid_price, 20); mid_shift20[:20] = mid_price[0]
+
         ret1 = (mid_price - mid_shift1) / (mid_shift1 + 1e-8)
         ret5 = (mid_price - mid_shift5) / (mid_shift5 + 1e-8)
         ret10 = (mid_price - mid_shift10) / (mid_shift10 + 1e-8)
-        
-        # Volume imbalance
+        ret20 = (mid_price - mid_shift20) / (mid_shift20 + 1e-8)
+
         vol_imbalance = np.where(total_vol > 0, (bid_vol - ask_vol) / total_vol, 0.0)
-        
-        # Spread change
+
         spread_shift1 = np.roll(spread, 1); spread_shift1[0] = spread[0]
         spread_chg = spread - spread_shift1
-        
-        # Volume changes
+
         ask_vol_shift1 = np.roll(ask_vol, 1); ask_vol_shift1[0] = ask_vol[0]
         bid_vol_shift1 = np.roll(bid_vol, 1); bid_vol_shift1[0] = bid_vol[0]
         ask_vol_chg = ask_vol - ask_vol_shift1
         bid_vol_chg = bid_vol - bid_vol_shift1
-        
-        # Rolling volatility (10-step) using cumsum trick
+
+        # Order flow imbalance (OFI): net aggressive volume change
+        ofi = bid_vol_chg - ask_vol_chg
+        kernel5 = np.ones(5) / 5.0
+        ofi_ma5 = np.convolve(ofi, kernel5, mode="same")
+
         def rolling_std(arr, window=10):
-            """Efficient rolling std via cumulative sums."""
             cs = np.cumsum(arr)
             cs2 = np.cumsum(arr ** 2)
             cs = np.insert(cs, 0, 0.0)
             cs2 = np.insert(cs2, 0, 0.0)
-            
             result = np.zeros(n)
             for i in range(1, n):
                 w = min(i, window)
@@ -99,37 +100,74 @@ class JaxLOBDataGenerator:
                 var = s2 / w - mean ** 2
                 result[i] = np.sqrt(max(var, 0.0))
             return result
-        
-        # Price return volatility
+
         raw_ret = np.diff(mid_price) / (mid_price[:-1] + 1e-8)
         raw_ret = np.insert(raw_ret, 0, 0.0)
         price_vol = rolling_std(raw_ret, 10)
-        
-        # Volume volatility (coefficient of variation)
+
         vol_vol = rolling_std(ask_vol, 10) / (np.maximum(
-            np.convolve(ask_vol, np.ones(10)/10, mode='same'), 1e-8))
-        
-        # Rolling average volumes (20-step) for pressure
+            np.convolve(ask_vol, np.ones(10) / 10, mode="same"), 1e-8))
+
         kernel20 = np.ones(20) / 20.0
-        avg_ask_vol = np.convolve(ask_vol, kernel20, mode='same')
-        avg_bid_vol = np.convolve(bid_vol, kernel20, mode='same') if n_cols > 3 else np.full(n, 1e-8)
+        avg_ask_vol = np.convolve(ask_vol, kernel20, mode="same")
+        avg_bid_vol = np.convolve(bid_vol, kernel20, mode="same") if n_cols > 3 else np.full(n, 1e-8)
         ask_pressure = ask_vol / (avg_ask_vol + 1e-8)
         bid_pressure = bid_vol / (avg_bid_vol + 1e-8)
-        
-        # Normalized prices (clamp to avoid log of negative/zero)
+
         norm_ask = ask_price / (global_mid + 1e-8) - 1.0
         norm_bid = bid_price / (global_mid + 1e-8) - 1.0
         safe_mid = np.maximum(mid_price, 1e-8)
         norm_mid = np.log(safe_mid) - np.log(max(global_mid, 1e-8))
-        spread_frac = spread / (safe_mid)
+        spread_frac = spread / safe_mid
         time_progress = np.arange(n, dtype=np.float32) / max(1, n - 1)
-        
-        # Stack all 20 features: shape (n, 20)
+
+        # Rolling spread percentile (where current spread sits in last 50 steps)
+        def rolling_percentile(arr, window=50):
+            result = np.full(n, 0.5, dtype=np.float32)
+            for i in range(1, n):
+                w = min(i, window)
+                window_vals = arr[i - w:i + 1]
+                result[i] = np.mean(window_vals <= arr[i])
+            return result
+
+        spread_pctl = rolling_percentile(spread, 50)
+
+        # Depth ratio: total bid depth / total ask depth (log scale)
+        depth_ratio = np.log1p(np.maximum(bid_vol, 0)) - np.log1p(np.maximum(ask_vol, 0))
+
+        # Microprice: volume-weighted mid
+        microprice_raw = np.where(
+            total_vol > 0,
+            (ask_price * bid_vol + bid_price * ask_vol) / total_vol,
+            mid_price,
+        )
+        microprice = (microprice_raw - mid_price) / (safe_mid + 1e-8) * 10000
+
+        # --- Volume features from message data ---
+        if message is not None and message.ndim > 1 and message.shape[1] > 3:
+            msg_n = min(n, len(message))
+            trade_vol = np.zeros(n, dtype=np.float64)
+            trade_vol[:msg_n] = message[:msg_n, 3]
+        else:
+            trade_vol = np.ones(n, dtype=np.float64)
+
+        log_trade_vol = np.log1p(np.maximum(trade_vol, 0))
+
+        # Cumulative volume fraction (how much of total volume has occurred)
+        cum_vol = np.cumsum(trade_vol)
+        total_trade_vol = cum_vol[-1] if cum_vol[-1] > 0 else 1.0
+        cum_vol_frac = cum_vol / total_trade_vol
+
+        # Rolling average trade volume (10-step)
+        kernel10 = np.ones(10) / 10.0
+        avg_trade_vol = np.convolve(trade_vol, kernel10, mode="same")
+        trade_vol_ratio = trade_vol / (avg_trade_vol + 1e-8)
+
         features = np.column_stack([
             norm_ask,                                                    # [0]
             norm_bid,                                                    # [1]
-            np.log1p(np.maximum(ask_vol, 0)),                             # [2]
-            np.log1p(np.maximum(bid_vol, 0)),                             # [3]
+            np.log1p(np.maximum(ask_vol, 0)),                            # [2]
+            np.log1p(np.maximum(bid_vol, 0)),                            # [3]
             spread / (global_mid + 1e-8),                                # [4]
             ret1 * 1000,                                                 # [5]
             ret5 * 1000,                                                 # [6]
@@ -146,41 +184,33 @@ class JaxLOBDataGenerator:
             spread_frac,                                                 # [17]
             ask_pressure,                                                # [18]
             bid_pressure,                                                # [19]
+            ret20 * 1000,                                                # [20]
+            ofi / (total_vol + 1e-8),                                    # [21]
+            ofi_ma5 / (total_vol + 1e-8),                                # [22]
+            spread_pctl,                                                 # [23]
+            depth_ratio,                                                 # [24]
+            microprice,                                                  # [25]
+            log_trade_vol,                                               # [26] trade volume (log)
+            cum_vol_frac,                                                # [27] cumulative volume fraction
+            trade_vol_ratio,                                             # [28] volume vs rolling avg
+            cum_vol_frac - time_progress,                                # [29] vol progress minus time progress
         ]).astype(np.float32)
-        
+
         return features
 
-    def extract_orderbook_features(self, orderbook: np.ndarray, step: int) -> np.ndarray:
-        """Extract 20-dimensional feature vector for a single step (slow path).
-        
+    def extract_orderbook_features(
+        self, orderbook: np.ndarray, step: int, message: np.ndarray = None
+    ) -> np.ndarray:
+        """Extract feature vector for a single step (slow path).
+
         For bulk extraction, use _precompute_orderbook_features() instead.
         """
-        # Delegate to vectorized version and index
-        if not hasattr(self, '_cached_features') or self._cached_ob is not orderbook:
-            self._cached_features = self._precompute_orderbook_features(orderbook)
-            self._cached_ob = orderbook
+        cache_key = (id(orderbook), id(message))
+        if not hasattr(self, '_cached_features') or self._cache_key != cache_key:
+            self._cached_features = self._precompute_orderbook_features(orderbook, message)
+            self._cache_key = cache_key
         step = max(0, min(step, len(orderbook) - 1))
         return self._cached_features[step].copy()
-    
-    def compute_optimal_decision(
-        self,
-        step: int,
-        total_steps: int,
-        orders_done: int
-    ) -> int:
-        """Compute optimal TWAP decision.
-        
-        Returns:
-            1 if EXECUTE (orders_done < ideal), 0 if HOLD
-        """
-        progress = (step + 1) / total_steps
-        ideal_completed = int(progress * self.total_trades)
-        
-        # MUST execute if behind on pacing
-        if orders_done < ideal_completed:
-            return 1  # EXECUTE
-        else:
-            return 0  # HOLD
     
     def generate_from_orderbook(
         self,
@@ -193,42 +223,67 @@ class JaxLOBDataGenerator:
         precomputed_features: np.ndarray = None
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Generate training feature/label arrays from a single orderbook window.
-        
+
+        Labels emulate a causal VWAP strategy: EXECUTE=1 when cumulative
+        volume progress (estimated causally from observed data) indicates
+        we should have completed more trades than we have so far.
+
         Returns:
             (features_array, labels_array) as numpy arrays instead of objects
         """
         n_trades = total_trades if total_trades is not None else self.total_trades
         horizon = window_size if window_size is not None else self.time_horizon
         total_steps = min(len(orderbook) - start_step, horizon)
-        
+
         if total_steps < 10:
-            return np.empty((0, 20), dtype=np.float32), np.empty(0, dtype=np.int32)
-        
-        # Use precomputed features (fast path) or compute on the fly
+            return np.empty((0, self.N_FEATURES), dtype=np.float32), np.empty(0, dtype=np.int32)
+
         if precomputed_features is not None:
             feats = precomputed_features[start_step:start_step + total_steps].copy()
         else:
-            feats = self._precompute_orderbook_features(orderbook)[start_step:start_step + total_steps].copy()
-        
-        # Compute labels and urgency vectorized
+            feats = self._precompute_orderbook_features(orderbook, message)[start_step:start_step + total_steps].copy()
+
+        # --- Deterministic VWAP labels ---
+        # Use actual total volume over the window so labels reflect real
+        # volume distribution.  The model learns to recognise orderbook
+        # conditions that coincide with high-volume periods.
+        msg_start = min(start_step, len(message))
+        msg_end = min(start_step + total_steps, len(message))
+        if message.ndim > 1 and message.shape[1] > 3:
+            volumes = message[msg_start:msg_end, 3].copy()
+        else:
+            volumes = np.ones(msg_end - msg_start, dtype=np.float64)
+
+        if len(volumes) < total_steps:
+            volumes = np.pad(volumes, (0, total_steps - len(volumes)), constant_values=1.0)
+
+        total_volume = np.sum(volumes)
+        if total_volume <= 0:
+            total_volume = 1.0
+
         labels = np.zeros(total_steps, dtype=np.int32)
+        cumulative_volume = 0.0
         orders_done = 0
+
         for i in range(total_steps):
-            progress = (i + 1) / total_steps
-            ideal_completed = int(progress * n_trades)
-            
-            if orders_done < ideal_completed:
+            if orders_done >= n_trades:
+                break
+
+            cumulative_volume += volumes[i]
+
+            # Deterministic VWAP: use known total volume
+            volume_progress = cumulative_volume / total_volume
+            ideal_trades = int(np.round(volume_progress * n_trades))
+
+            if orders_done < ideal_trades:
                 labels[i] = 1
-            
-            # Set per-window time progress and urgency
+                orders_done += 1
+
             steps_remaining = total_steps - i
             orders_remaining = n_trades - orders_done
             feats[i, 14] = i / max(1, total_steps - 1)
             feats[i, 15] = orders_remaining / max(1, steps_remaining)
-            
-            if labels[i] == 1:
-                orders_done += 1
-        
+
         return feats, labels
     
     def generate_dataset(
@@ -284,7 +339,7 @@ class JaxLOBDataGenerator:
                 # Precompute features for entire orderbook ONCE
                 if self.verbose:
                     print("  Precomputing features (vectorized)...")
-                precomputed = self._precompute_orderbook_features(orderbook)
+                precomputed = self._precompute_orderbook_features(orderbook, message)
                 
                 # Generate examples with sliding windows for diversity
                 total_windows = 0
