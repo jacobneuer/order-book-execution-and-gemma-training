@@ -207,7 +207,7 @@ marimo/_lsp/
 __marimo__/
 
 # Data files
-*.csv\
+*.csv
 *.npz
 *.zip
 *.pkl
