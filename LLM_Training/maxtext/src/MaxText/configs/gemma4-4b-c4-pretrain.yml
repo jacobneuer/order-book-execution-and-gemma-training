@@ -49,6 +49,7 @@ enable_checkpointing: true
 checkpoint_period: 500
 async_checkpointing: true
 save_checkpoint_on_completion: true
+max_num_checkpoints_to_keep: 1
 
 # ─── Logging & Monitoring ───
 enable_tensorboard: true
