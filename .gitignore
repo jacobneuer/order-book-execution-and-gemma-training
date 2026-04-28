@@ -205,9 +205,13 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+<<<<<<< Updated upstream
 
 # Data files
 *.csv
 *.npz
 *.zip
 *.pkl
+=======
+weather_data/
+>>>>>>> Stashed changes
