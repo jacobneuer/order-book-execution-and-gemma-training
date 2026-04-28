@@ -355,8 +355,8 @@ python3 -m maxtext.trainers.pre_train.train \
 
 | Property | Value |
 |----------|-------|
-| **Started** | 2026-04-28 ~03:48 UTC |
-| **Stopped** | 2026-04-28 ~05:22 UTC |
+| **Started** | 2026-04-27 ~23:48 EST |
+| **Stopped** | 2026-04-28 ~01:22 EST |
 | **Steps completed** | 2,000 / 10,000 |
 | **Log file** | `training_output.log` |
 | **Outcome** | ❌ Failed — lost all progress |
@@ -383,8 +383,8 @@ ValueError: Checkpoint path should be absolute. Got maxtext_output/gemma4-4b-c4-
 
 | Property | Value |
 |----------|-------|
-| **Started** | 2026-04-28 ~13:07 UTC |
-| **Stopped** | 2026-04-28 ~13:35 UTC |
+| **Started** | 2026-04-28 ~09:07 EST |
+| **Stopped** | 2026-04-28 ~09:35 EST |
 | **Steps completed** | 500 / 10,000 |
 | **Log file** | `training_output_run2.log` |
 | **Outcome** | ❌ Failed — lost all progress |
@@ -427,13 +427,13 @@ RESOURCE_EXHAUSTED: Failed to write 2018787328 bytes to file: No space left on d
 
 | Property | Value |
 |----------|-------|
-| **Started** | 2026-04-28 ~16:55 UTC |
+| **Started** | 2026-04-28 ~12:55 EST |
 | **tmux session** | `training` |
 | **Log file** | `training_output_run3.log` |
 | **Checkpoints** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/checkpoints/` |
 | **TensorBoard** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/tensorboard/` |
 | **Estimated duration** | ~7.5 hours (10,000 steps × ~2.7s/step) |
-| **Expected completion** | ~00:30 UTC (April 29) |
+| **Expected completion** | ~20:30 EST (April 28) |
 
 **Config changes from Run 1/2:**
 - `base_output_directory`: absolute path ✅
@@ -480,27 +480,27 @@ The loss progression observed across runs (each run starts fresh from random wei
 
 ## Change Log
 
-| Date | Time (UTC) | Action | Files |
+| Date | Time (EST) | Action | Files |
 |------|-----------|--------|-------|
-| 2026-04-28 | 02:30 | Installed `uv` v0.11.8 | `~/.local/bin/uv` |
-| 2026-04-28 | 02:35 | Created Python 3.12.13 venv | `.venv/` |
-| 2026-04-28 | 02:45 | Installed MaxText v0.2.1 `[tpu]` | `.venv/` |
-| 2026-04-28 | 02:50 | Created lowercase symlink | `src/maxtext → src/MaxText` |
-| 2026-04-28 | 03:30 | Configured HuggingFace token | `~/.bashrc` |
-| 2026-04-28 | 03:31 | Verified Gemma tokenizer access | `google/gemma-2-2b` (256K vocab) |
-| 2026-04-28 | 03:10 | Created Gemma4-4B model config | `configs/models/gemma4-4b-custom.yml` |
-| 2026-04-28 | 03:10 | Registered model name | `configs/types.py` (line 239) |
-| 2026-04-28 | 03:34 | Smoke test passed (5 steps, synthetic) | 3.542B params, 10.05 GB/chip |
-| 2026-04-28 | 03:38 | Batch size optimization | Tested bs=4 (21.7 GB), bs=8 (29.4 GB) |
-| 2026-04-28 | 03:43 | Created training config | `configs/gemma4-4b-c4-pretrain.yml` |
-| 2026-04-28 | 03:48 | **Run 1 launched** | tmux, C4 streaming |
-| 2026-04-28 | 05:22 | **Run 1 failed** at step 2000 | Relative checkpoint path error |
-| 2026-04-28 | 12:14 | Fixed `base_output_directory` to absolute path | `gemma4-4b-c4-pretrain.yml` |
-| 2026-04-28 | 12:28 | Changed `checkpoint_period` from 2000 → 500 | `gemma4-4b-c4-pretrain.yml` |
-| 2026-04-28 | 12:45 | Rebooted VM to clear stuck TPU processes | N/A |
-| 2026-04-28 | 13:07 | **Run 2 launched** | tmux, C4 streaming |
-| 2026-04-28 | 13:35 | **Run 2 failed** at step 499 | Disk full (51GB test data + 50GB checkpoint) |
-| 2026-04-28 | 16:54 | Cleaned 59 GB of old data from disk | `maxtext_output/` |
-| 2026-04-28 | 16:55 | Added `max_num_checkpoints_to_keep: 1` | `gemma4-4b-c4-pretrain.yml` |
-| 2026-04-28 | 16:55 | **Run 3 launched** | tmux, all fixes applied, ~7.5h ETA |
+| 2026-04-27 | 22:30 | Installed `uv` v0.11.8 | `~/.local/bin/uv` |
+| 2026-04-27 | 22:35 | Created Python 3.12.13 venv | `.venv/` |
+| 2026-04-27 | 22:45 | Installed MaxText v0.2.1 `[tpu]` | `.venv/` |
+| 2026-04-27 | 22:50 | Created lowercase symlink | `src/maxtext → src/MaxText` |
+| 2026-04-27 | 23:30 | Configured HuggingFace token | `~/.bashrc` |
+| 2026-04-27 | 23:31 | Verified Gemma tokenizer access | `google/gemma-2-2b` (256K vocab) |
+| 2026-04-27 | 23:10 | Created Gemma4-4B model config | `configs/models/gemma4-4b-custom.yml` |
+| 2026-04-27 | 23:10 | Registered model name | `configs/types.py` (line 239) |
+| 2026-04-27 | 23:34 | Smoke test passed (5 steps, synthetic) | 3.542B params, 10.05 GB/chip |
+| 2026-04-27 | 23:38 | Batch size optimization | Tested bs=4 (21.7 GB), bs=8 (29.4 GB) |
+| 2026-04-27 | 23:43 | Created training config | `configs/gemma4-4b-c4-pretrain.yml` |
+| 2026-04-27 | 23:48 | **Run 1 launched** | tmux, C4 streaming |
+| 2026-04-28 | 01:22 | **Run 1 failed** at step 2000 | Relative checkpoint path error |
+| 2026-04-28 | 08:14 | Fixed `base_output_directory` to absolute path | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 08:28 | Changed `checkpoint_period` from 2000 → 500 | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 08:45 | Rebooted VM to clear stuck TPU processes | N/A |
+| 2026-04-28 | 09:07 | **Run 2 launched** | tmux, C4 streaming |
+| 2026-04-28 | 09:35 | **Run 2 failed** at step 499 | Disk full (51GB test data + 50GB checkpoint) |
+| 2026-04-28 | 12:54 | Cleaned 59 GB of old data from disk | `maxtext_output/` |
+| 2026-04-28 | 12:55 | Added `max_num_checkpoints_to_keep: 1` | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 12:55 | **Run 3 launched** | tmux, all fixes applied, ~7.5h ETA |
 
