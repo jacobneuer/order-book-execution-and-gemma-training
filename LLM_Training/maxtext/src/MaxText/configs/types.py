@@ -236,6 +236,7 @@ ModelName = Literal[
     "gemma3-27b",
     "gemma4-26b",
     "gemma4-31b",
+    "gemma4-4b-custom",
     "qwen2.5-1.5b",
     "qwen2.5-7b",
     "qwen2.5-14b",
