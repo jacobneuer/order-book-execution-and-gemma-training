@@ -11,7 +11,7 @@ model_name: "gemma4-4b-custom"
 
 # ─── Run Identity ───
 run_name: "gemma4-4b-c4-pretrain"
-base_output_directory: "maxtext_output"
+base_output_directory: "/home/yaacovneuer/ML-Capstone/LLM_Training/maxtext/maxtext_output"
 
 # ─── Dataset (C4 via HuggingFace Streaming) ───
 dataset_type: "hf"
@@ -46,7 +46,7 @@ remat_policy: "full"
 
 # ─── Checkpointing ───
 enable_checkpointing: true
-checkpoint_period: 2000
+checkpoint_period: 500
 async_checkpointing: true
 save_checkpoint_on_completion: true
 
