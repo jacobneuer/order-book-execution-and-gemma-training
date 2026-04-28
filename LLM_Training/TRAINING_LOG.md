@@ -349,50 +349,104 @@ python3 -m maxtext.trainers.pre_train.train \
 
 ---
 
-## 9. Pre-Training Run (Active)
+## 9. Pre-Training Runs
 
-### 9.1 Launch Details
+### 9.1 Run 1 — Stopped at Step 2000 (Checkpoint Path Error)
 
 | Property | Value |
 |----------|-------|
 | **Started** | 2026-04-28 ~03:48 UTC |
-| **tmux session** | `training` |
-| **Log file** | `/home/yaacovneuer/ML-Capstone/LLM_Training/training_output.log` |
-| **Checkpoints** | `maxtext_output/gemma4-4b-c4-pretrain/checkpoints/` |
-| **TensorBoard** | `maxtext_output/gemma4-4b-c4-pretrain/tensorboard/` |
-| **Estimated duration** | ~7.5 hours (10,000 steps × ~2.7s/step) |
-| **Expected completion** | ~11:15 UTC |
+| **Stopped** | 2026-04-28 ~05:22 UTC |
+| **Steps completed** | 2,000 / 10,000 |
+| **Log file** | `training_output.log` |
+| **Outcome** | ❌ Failed — lost all progress |
 
-The training was launched in a `tmux` session to survive SSH disconnects:
+**What happened:** Training ran successfully for 2,000 steps (loss dropped from 12.94 → 4.87). At step 2000, the first checkpoint attempt failed because `base_output_directory: "maxtext_output"` was a **relative path**, and Orbax requires absolute paths.
 
-```bash
-tmux new-session -d -s training "source .venv/bin/activate && \
-  export HF_TOKEN=hf_<token> && \
-  cd maxtext && \
-  python3 -m maxtext.trainers.pre_train.train \
-    src/MaxText/configs/gemma4-4b-c4-pretrain.yml \
-    2>&1 | tee ../training_output.log; bash"
+```
+ValueError: Checkpoint path should be absolute. Got maxtext_output/gemma4-4b-c4-pretrain/checkpoints/...
 ```
 
-### 9.2 Early Training Metrics (First 8 Steps)
+**Root cause:** The smoke test had `enable_checkpointing=false`, so the path issue was never caught before the real run.
 
-| Step | Loss | Perplexity | TFLOP/s | Tokens/s | Step Time |
-|------|------|-----------|---------|----------|----------|
-| 0 | 12.939 | 416,290 | 35.4 | 1,610 | 10.18s (compile) |
-| 1 | 12.939 | 416,181 | 10,799 | 491,481 | 0.03s (cached) |
-| 2 | 12.939 | 416,181 | 10,799 | 491,481 | 0.03s (cached) |
-| 3 | 12.942 | 417,662 | 133.5 | 6,078 | 2.70s |
-| 4 | 12.937 | 415,298 | 132.6 | 6,035 | 2.72s |
-| 5 | 12.953 | 421,955 | 132.7 | 6,040 | 2.71s |
-| 6 | 12.943 | 418,099 | 132.7 | 6,038 | 2.71s |
-| 7 | 12.930 | 412,364 | 132.7 | 6,039 | 2.71s |
-| 8 | 12.948 | 420,149 | 132.6 | 6,037 | 2.71s |
+**Fix applied:** Changed `base_output_directory` to an absolute path:
+```diff
+-base_output_directory: "maxtext_output"
++base_output_directory: "/home/yaacovneuer/ML-Capstone/LLM_Training/maxtext/maxtext_output"
+```
 
-**Steady-state throughput**: ~133 TFLOP/s/device, ~6,038 tokens/s/device, ~2.71s per step.
+**Lesson learned:** Always test checkpointing in smoke tests.
 
-The initial loss of ~12.94 is expected for a randomly-initialized model with 262K vocab (ln(262144) ≈ 12.48).
+---
 
-### 9.3 Monitoring Commands
+### 9.2 Run 2 — Stopped at Step 499 (Disk Full)
+
+| Property | Value |
+|----------|-------|
+| **Started** | 2026-04-28 ~13:07 UTC |
+| **Stopped** | 2026-04-28 ~13:35 UTC |
+| **Steps completed** | 500 / 10,000 |
+| **Log file** | `training_output_run2.log` |
+| **Outcome** | ❌ Failed — lost all progress |
+
+**What happened:** Training ran for 500 steps (loss dropped from 12.94 → 7.47). At step 499, the first checkpoint (at step 500) failed with `No space left on device`.
+
+```
+RESOURCE_EXHAUSTED: Failed to write 2018787328 bytes to file: No space left on device
+```
+
+**Root cause:** Two problems combined:
+1. A leftover `checkpoint-test` directory from earlier testing consumed **51 GB** (couldn't be deleted earlier because a zombie process held file locks)
+2. Each full checkpoint of the 3.5B model + optimizer states is **~50 GB**, and the disk only has 97 GB total
+
+**Fixes applied:**
+1. Cleaned up the 51 GB test directory after rebooting the VM (which released the file locks)
+2. Added `max_num_checkpoints_to_keep: 1` to the config — Orbax now automatically deletes old checkpoints before writing new ones
+
+```diff
+ checkpoint_period: 500
+ async_checkpointing: true
+ save_checkpoint_on_completion: true
++max_num_checkpoints_to_keep: 1
+```
+
+**Disk budget after fix:**
+| Component | Size |
+|-----------|------|
+| Disk total | 97 GB |
+| OS + packages + venv + code | ~30 GB |
+| 1 checkpoint (max) | ~50 GB |
+| TensorBoard logs | ~1 GB |
+| **Remaining headroom** | ~16 GB |
+
+**Additional issue during recovery:** After force-killing the stuck checkpoint test process, the TPU devices entered a locked state (`PERMISSION_DENIED` on `/dev/accel*`). A `sudo reboot` was required to fully reset the TPU chips and release the lockfile at `/tmp/libtpu_lockfile`.
+
+---
+
+### 9.3 Run 3 — Active ✅
+
+| Property | Value |
+|----------|-------|
+| **Started** | 2026-04-28 ~16:55 UTC |
+| **tmux session** | `training` |
+| **Log file** | `training_output_run3.log` |
+| **Checkpoints** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/checkpoints/` |
+| **TensorBoard** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/tensorboard/` |
+| **Estimated duration** | ~7.5 hours (10,000 steps × ~2.7s/step) |
+| **Expected completion** | ~00:30 UTC (April 29) |
+
+**Config changes from Run 1/2:**
+- `base_output_directory`: absolute path ✅
+- `checkpoint_period: 500`: checkpoint every 500 steps (~22 min) ✅
+- `max_num_checkpoints_to_keep: 1`: auto-delete old checkpoints ✅
+- `save_checkpoint_on_completion: true`: save final state ✅
+
+**Verified before launch:**
+- Checkpointing validated with a 3-step test (checkpoint saved successfully at absolute path)
+- Disk space: 67 GB free (32% used)
+- `preservation_policy=LatestN(n=1)` confirmed in checkpoint manager logs
+
+### 9.4 Monitoring Commands
 
 ```bash
 # Reconnect to live training output
@@ -400,30 +454,53 @@ tmux attach -t training
 # Detach: Ctrl+B then D
 
 # Check latest progress
-tail -5 /home/yaacovneuer/ML-Capstone/LLM_Training/training_output.log
+grep "completed step" ~/ML-Capstone/LLM_Training/training_output_run3.log | tail -3
 
-# Check which step we're on
-grep "completed step" /home/yaacovneuer/ML-Capstone/LLM_Training/training_output.log | tail -1
-
-# Launch TensorBoard
-tensorboard --logdir=maxtext_output/gemma4-4b-c4-pretrain/tensorboard --port=6006
+# Launch TensorBoard (already running in tmux session 'tensorboard')
+# Access via SSH port forwarding:
+#   gcloud compute tpus tpu-vm ssh t1v-n-9e758c2e-w-0 \
+#     --zone=us-central2-b --project=ml-capstone-2026 \
+#     -- -L 6006:localhost:6006
+# Then open http://localhost:6006
 ```
+
+### 9.5 Loss Trajectory (Across All Runs)
+
+The loss progression observed across runs (each run starts fresh from random weights):
+
+| Step Range | Loss | Perplexity | Notes |
+|-----------|------|-----------|-------|
+| 0 | ~12.94 | ~416,000 | Random init (ln(262144) ≈ 12.48) |
+| 100 | ~10.5 | ~36,000 | Rapid initial learning |
+| 500 | ~7.4 | ~1,650 | Run 1 & 2 reached this point |
+| 1,000 | ~5.8 | ~330 | Run 1 data |
+| 2,000 | ~4.9 | ~130 | Run 1 final step |
 
 ---
 
 ## Change Log
 
-| Date | Action | Files |
-|------|--------|-------|
-| 2026-04-28 | Installed `uv` v0.11.8 | `~/.local/bin/uv` |
-| 2026-04-28 | Created Python 3.12.13 venv | `.venv/` |
-| 2026-04-28 | Installed MaxText v0.2.1 `[tpu]` | `.venv/` |
-| 2026-04-28 | Created lowercase symlink | `src/maxtext → src/MaxText` |
-| 2026-04-28 | Configured HuggingFace token | `~/.bashrc` |
-| 2026-04-28 | Verified Gemma tokenizer access | `google/gemma-2-2b` (256K vocab) |
-| 2026-04-28 | Created Gemma4-4B model config | `configs/models/gemma4-4b-custom.yml` |
-| 2026-04-28 | Registered model name | `configs/types.py` (line 239) |
-| 2026-04-28 | Smoke test passed (5 steps, synthetic) | 3.542B params, 10.05 GB/chip |
-| 2026-04-28 | Batch size optimization | Tested bs=4 (21.7 GB), bs=8 (29.4 GB) |
-| 2026-04-28 | Created training config | `configs/gemma4-4b-c4-pretrain.yml` |
-| 2026-04-28 | **Launched C4 pre-training** | tmux session `training`, ~7.5h ETA |
+| Date | Time (UTC) | Action | Files |
+|------|-----------|--------|-------|
+| 2026-04-28 | 02:30 | Installed `uv` v0.11.8 | `~/.local/bin/uv` |
+| 2026-04-28 | 02:35 | Created Python 3.12.13 venv | `.venv/` |
+| 2026-04-28 | 02:45 | Installed MaxText v0.2.1 `[tpu]` | `.venv/` |
+| 2026-04-28 | 02:50 | Created lowercase symlink | `src/maxtext → src/MaxText` |
+| 2026-04-28 | 03:30 | Configured HuggingFace token | `~/.bashrc` |
+| 2026-04-28 | 03:31 | Verified Gemma tokenizer access | `google/gemma-2-2b` (256K vocab) |
+| 2026-04-28 | 03:10 | Created Gemma4-4B model config | `configs/models/gemma4-4b-custom.yml` |
+| 2026-04-28 | 03:10 | Registered model name | `configs/types.py` (line 239) |
+| 2026-04-28 | 03:34 | Smoke test passed (5 steps, synthetic) | 3.542B params, 10.05 GB/chip |
+| 2026-04-28 | 03:38 | Batch size optimization | Tested bs=4 (21.7 GB), bs=8 (29.4 GB) |
+| 2026-04-28 | 03:43 | Created training config | `configs/gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 03:48 | **Run 1 launched** | tmux, C4 streaming |
+| 2026-04-28 | 05:22 | **Run 1 failed** at step 2000 | Relative checkpoint path error |
+| 2026-04-28 | 12:14 | Fixed `base_output_directory` to absolute path | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 12:28 | Changed `checkpoint_period` from 2000 → 500 | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 12:45 | Rebooted VM to clear stuck TPU processes | N/A |
+| 2026-04-28 | 13:07 | **Run 2 launched** | tmux, C4 streaming |
+| 2026-04-28 | 13:35 | **Run 2 failed** at step 499 | Disk full (51GB test data + 50GB checkpoint) |
+| 2026-04-28 | 16:54 | Cleaned 59 GB of old data from disk | `maxtext_output/` |
+| 2026-04-28 | 16:55 | Added `max_num_checkpoints_to_keep: 1` | `gemma4-4b-c4-pretrain.yml` |
+| 2026-04-28 | 16:55 | **Run 3 launched** | tmux, all fixes applied, ~7.5h ETA |
+
