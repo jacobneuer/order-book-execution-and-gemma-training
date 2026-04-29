@@ -423,17 +423,19 @@ RESOURCE_EXHAUSTED: Failed to write 2018787328 bytes to file: No space left on d
 
 ---
 
-### 9.3 Run 3 — Active ✅
+### 9.3 Run 3 — Failed ❌ (Checkpoint finalize timeout)
 
 | Property | Value |
 |----------|-------|
 | **Started** | 2026-04-28 ~12:55 EST |
+| **Stopped** | 2026-04-28 ~17:44 EST |
 | **tmux session** | `training` |
 | **Log file** | `training_output_run3.log` |
 | **Checkpoints** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/checkpoints/` |
 | **TensorBoard** | `/home/.../maxtext_output/gemma4-4b-c4-pretrain/tensorboard/` |
 | **Estimated duration** | ~7.5 hours (10,000 steps × ~2.7s/step) |
 | **Expected completion** | ~20:30 EST (April 28) |
+| **Steps completed** | ~999 / 10,000 |
 
 **Config changes from Run 1/2:**
 - `base_output_directory`: absolute path ✅
@@ -446,35 +448,62 @@ RESOURCE_EXHAUSTED: Failed to write 2018787328 bytes to file: No space left on d
 - Disk space: 67 GB free (32% used)
 - `preservation_policy=LatestN(n=1)` confirmed in checkpoint manager logs
 
-### 9.4 Monitoring Commands
+**Actual outcome:** ❌ Failed at ~step **999** during the first post-eval checkpoint attempt (around step 1000).
+
+**What happened:** Training proceeded normally and reached eval at step 999, then checkpointing failed with an Orbax async finalize timeout:
+
+```
+TimeoutError: ChainedFuture completed 2/3 futures but timed out after 1200.00 seconds.
+Training stopped: Checkpointing failed.
+```
+
+**Root cause:** The VM disk again reached 100% usage during/around checkpointing, leaving a large incomplete temp checkpoint directory (e.g., `500.orbax-checkpoint-tmp/`). The checkpoint finalize thread (`write_metadata_after_commits`) then stalled and timed out.
+
+**Fix applied for subsequent runs:** Move checkpoints + TensorBoard logs to GCS (and clean up local artifacts), so Orbax temp paths and finalized checkpoints live in the bucket instead of `/dev/root`.
+
+---
+
+### 9.4 Run 4 — Active ✅ (GCS-backed checkpoints)
+
+| Property | Value |
+|----------|-------|
+| **Started** | 2026-04-28 ~18:30 UTC |
+| **tmux session** | `pretrain` |
+| **Log file** | `training_output_run4.log` |
+| **Output base** | `gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs/` |
+| **Run directory** | `.../gemma4-4b-c4-pretrain/` |
+| **Checkpoints (GCS)** | `.../gemma4-4b-c4-pretrain/checkpoints/` |
+| **TensorBoard (GCS)** | `.../gemma4-4b-c4-pretrain/tensorboard/` |
+| **Checkpoint cadence** | every 500 steps |
+
+**Smoke test (GCS checkpointing):** ✅ Passed (`gemma4-4b-c4-pretrain-smoke-gcs`, 5 steps) and successfully wrote checkpoints to GCS (latest kept at step 4).
+
+**Current status (as of 2026-04-29 ~00:34 UTC):**
+- **Training step**: ~7,762
+- **Recent loss**: ~3.7–3.9 (perplexity ~39–50, depends on batch)
+- **Latest finalized checkpoint in GCS**: step **7,500**
+
+### 9.5 Monitoring Commands
 
 ```bash
 # Reconnect to live training output
-tmux attach -t training
+tmux attach -t pretrain
 # Detach: Ctrl+B then D
 
 # Check latest progress
-grep "completed step" ~/ML-Capstone/LLM_Training/training_output_run3.log | tail -3
+grep "completed step" ~/ML-Capstone/LLM_Training/training_output_run4.log | tail -3
 
-# Launch TensorBoard (already running in tmux session 'tensorboard')
+# Launch / reattach TensorBoard (running in tmux session 'tensorboard')
 # Access via SSH port forwarding:
 #   gcloud compute tpus tpu-vm ssh t1v-n-9e758c2e-w-0 \
 #     --zone=us-central2-b --project=ml-capstone-2026 \
 #     -- -L 6006:localhost:6006
 # Then open http://localhost:6006
+
+# Confirm latest checkpoint step in GCS
+export CLOUDSDK_PYTHON="/home/yaacovneuer/ML-Capstone/LLM_Training/.venv/bin/python"
+gsutil ls "gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs/gemma4-4b-c4-pretrain/checkpoints/"
 ```
-
-### 9.5 Loss Trajectory (Across All Runs)
-
-The loss progression observed across runs (each run starts fresh from random weights):
-
-| Step Range | Loss | Perplexity | Notes |
-|-----------|------|-----------|-------|
-| 0 | ~12.94 | ~416,000 | Random init (ln(262144) ≈ 12.48) |
-| 100 | ~10.5 | ~36,000 | Rapid initial learning |
-| 500 | ~7.4 | ~1,650 | Run 1 & 2 reached this point |
-| 1,000 | ~5.8 | ~330 | Run 1 data |
-| 2,000 | ~4.9 | ~130 | Run 1 final step |
 
 ---
 
@@ -503,4 +532,9 @@ The loss progression observed across runs (each run starts fresh from random wei
 | 2026-04-28 | 12:54 | Cleaned 59 GB of old data from disk | `maxtext_output/` |
 | 2026-04-28 | 12:55 | Added `max_num_checkpoints_to_keep: 1` | `gemma4-4b-c4-pretrain.yml` |
 | 2026-04-28 | 12:55 | **Run 3 launched** | tmux, all fixes applied, ~7.5h ETA |
+| 2026-04-28 | ~17:44 | **Run 3 failed** at ~step 999 | Orbax checkpoint finalize timed out; disk filled with temp checkpoint dir |
+| 2026-04-28 | ~18:00 | Freed disk by deleting stale temp checkpoint dir | `.../checkpoints/500.orbax-checkpoint-tmp` |
+| 2026-04-28 | ~18:10 | Smoke test: verified checkpointing to GCS | `gemma4-4b-c4-pretrain-smoke-gcs` |
+| 2026-04-28 | ~18:30 | **Run 4 launched** (GCS-backed outputs) | tmux `pretrain`, log `training_output_run4.log` |
+| 2026-04-28 | ~18:37 | Restarted TensorBoard to use GCS logdir | tmux `tensorboard`, `--logdir=gs://.../tensorboard` |
 

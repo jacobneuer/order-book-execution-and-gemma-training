@@ -11,7 +11,7 @@ model_name: "gemma4-4b-custom"
 
 # ─── Run Identity ───
 run_name: "gemma4-4b-c4-pretrain"
-base_output_directory: "/home/yaacovneuer/ML-Capstone/LLM_Training/maxtext/maxtext_output"
+base_output_directory: "gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs"
 
 # ─── Dataset (C4 via HuggingFace Streaming) ───
 dataset_type: "hf"
