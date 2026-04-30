@@ -463,11 +463,12 @@ Training stopped: Checkpointing failed.
 
 ---
 
-### 9.4 Run 4 — Active ✅ (GCS-backed checkpoints)
+### 9.4 Run 4 — Completed ✅ (GCS-backed checkpoints)
 
 | Property | Value |
 |----------|-------|
 | **Started** | 2026-04-28 ~18:30 UTC |
+| **Completed** | 2026-04-29 ~02:20 UTC (~22:20 EST Apr 28) |
 | **tmux session** | `pretrain` |
 | **Log file** | `training_output_run4.log` |
 | **Output base** | `gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs/` |
@@ -475,13 +476,16 @@ Training stopped: Checkpointing failed.
 | **Checkpoints (GCS)** | `.../gemma4-4b-c4-pretrain/checkpoints/` |
 | **TensorBoard (GCS)** | `.../gemma4-4b-c4-pretrain/tensorboard/` |
 | **Checkpoint cadence** | every 500 steps |
+| **Outcome** | ✅ Success — full 10k-step pre-training completed |
 
 **Smoke test (GCS checkpointing):** ✅ Passed (`gemma4-4b-c4-pretrain-smoke-gcs`, 5 steps) and successfully wrote checkpoints to GCS (latest kept at step 4).
 
-**Current status (as of 2026-04-29 ~00:34 UTC):**
-- **Training step**: ~7,762
-- **Recent loss**: ~3.7–3.9 (perplexity ~39–50, depends on batch)
-- **Latest finalized checkpoint in GCS**: step **7,500**
+**Final stats (from `training_output_run4.log`):**
+- **Final train step**: **9999 / 10000**
+- **Final train metrics (step 9999)**: loss **3.726**, perplexity **41.508**
+- **Final eval metrics (after step 9999)**: loss **3.658**, perplexity **38.776**
+- **Final checkpoint in GCS**: `.../checkpoints/9999/` (finalized successfully)
+- **Checkpoint finalize time (step 9999)**: ~48 seconds (async save + finalize)
 
 ### 9.5 Monitoring Commands
 
@@ -504,6 +508,17 @@ grep "completed step" ~/ML-Capstone/LLM_Training/training_output_run4.log | tail
 export CLOUDSDK_PYTHON="/home/yaacovneuer/ML-Capstone/LLM_Training/.venv/bin/python"
 gsutil ls "gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs/gemma4-4b-c4-pretrain/checkpoints/"
 ```
+
+### 9.6 Frozen Pretrain Base Artifact
+
+The final pre-training checkpoint was copied to a stable model path for downstream post-training (so it is not tied to the mutable run directory):
+
+| Artifact | Value |
+|----------|-------|
+| **Frozen checkpoint URI** | `gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/models/gemma4-4b-pretrain-base/step-9999/` |
+| **Pointer file** | `gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/models/gemma4-4b-pretrain-base/LATEST.txt` (= `step-9999`) |
+| **Frozen size** | ~36.77 GiB |
+| **Included metadata** | `config.yml`, `MODEL_CARD.txt`, `_CHECKPOINT_METADATA`, `commit_success.txt`, `items/` |
 
 ---
 
@@ -537,4 +552,6 @@ gsutil ls "gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/runs/gemma4-
 | 2026-04-28 | ~18:10 | Smoke test: verified checkpointing to GCS | `gemma4-4b-c4-pretrain-smoke-gcs` |
 | 2026-04-28 | ~18:30 | **Run 4 launched** (GCS-backed outputs) | tmux `pretrain`, log `training_output_run4.log` |
 | 2026-04-28 | ~18:37 | Restarted TensorBoard to use GCS logdir | tmux `tensorboard`, `--logdir=gs://.../tensorboard` |
+| 2026-04-28 | ~22:20 | **Run 4 completed** at step 9999 | Final eval loss 3.658, ppl 38.776; checkpoint `.../9999/` finalized |
+| 2026-04-28 | ~23:35 | Froze pretrain base artifact in stable model path | `.../models/gemma4-4b-pretrain-base/step-9999/`, wrote `LATEST.txt` |
 
