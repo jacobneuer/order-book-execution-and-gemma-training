@@ -59,12 +59,25 @@ def build_decode_checkpoint_path(base_output_directory: str, run_name: str) -> s
     return f"{base_output_directory.rstrip('/')}/{run_name}/checkpoints/0/items"
 
 
+def venv_python(project_root: Path) -> str:
+    """Return the .venv Python interpreter if present, otherwise sys.executable."""
+    venv_py = project_root / ".venv" / "bin" / "python"
+    if venv_py.exists():
+        return str(venv_py)
+    return sys.executable
+
+
 def run_command(command: list[str], cwd: Path, dry_run: bool) -> None:
     printable = " ".join(command)
     print(f"\n[run] {printable}\n")
     if dry_run:
         return
-    subprocess.run(command, cwd=cwd, check=True)
+    # Ensure maxtext/src is on PYTHONPATH so `python -m maxtext...` resolves.
+    env = os.environ.copy()
+    src_path = str(cwd / "src")
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_path}:{existing}" if existing else src_path
+    subprocess.run(command, cwd=cwd, check=True, env=env)
 
 
 def add_common_args(parser: argparse.ArgumentParser) -> None:
@@ -80,7 +93,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
 def convert_command(args: argparse.Namespace) -> list[str]:
     hf_token = resolve_hf_token(args.hf_token, dry_run=args.dry_run)
     return [
-        sys.executable,
+        venv_python(repo_root()),
         "-m",
         "maxtext.utils.generate_param_only_checkpoint",
         args.config,
@@ -101,7 +114,7 @@ def decode_command(args: argparse.Namespace) -> list[str]:
         args.checkpoint_base_output_directory, args.checkpoint_run_name
     )
     return [
-        sys.executable,
+        venv_python(repo_root()),
         "-m",
         "maxtext.inference.decode",
         args.config,
