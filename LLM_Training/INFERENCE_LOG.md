@@ -29,6 +29,10 @@ Before inference worked, the following had to already be in place:
 3. Hugging Face tokenizer access configured with a non-empty `HF_TOKEN` environment variable.
 4. Access to the tokenizer repo used for inference: `google/gemma-2-2b`.
 5. A TPU VM environment with the MaxText codebase and Python environment already set up.
+   - The project-level `.venv` (Python 3.12, JAX 0.9.2) must be used — the system Python 3.8
+     does not have JAX or any MaxText dependencies installed.
+   - `PYTHONPATH` must include `maxtext/src/` so that `python -m maxtext...` can resolve the package.
+     The wrapper script handles both of these automatically.
 6. GCS access to both the training checkpoint bucket and the inference output bucket.
 
 Important note:
@@ -213,3 +217,100 @@ If this needs to be repeated later, use this exact sequence:
 2. Generate the param-only checkpoint using the successful conversion command above.
 3. Run decode using the successful decode command above.
 4. Keep `scan_layers=true` for this checkpoint unless the checkpoint format changes in a future run.
+
+### Easier: use the wrapper script
+
+`scripts/run_maxtext_inference.py` wraps both steps with the correct defaults pre-filled.
+It automatically uses `.venv/bin/python` and sets `PYTHONPATH=maxtext/src`.
+
+```bash
+# One-off decode (decode checkpoint already exists):
+export HF_TOKEN='hf_...'
+python3 scripts/run_maxtext_inference.py decode --prompt "Your prompt here"
+
+# Convert training checkpoint → decode checkpoint, then run decode in one shot:
+python3 scripts/run_maxtext_inference.py all --prompt "Your prompt here"
+
+# Preview the exact MaxText command without running it:
+python3 scripts/run_maxtext_inference.py decode --dry-run --prompt "Your prompt here"
+```
+
+---
+
+## Confirmed Re-run (2026-04-30)
+
+The wrapper script was run against the existing decode checkpoint and produced successful output:
+
+```text
+Input `The capital of France is` -> ` the capital of the Italian state of France. ...`
+```
+
+This confirms the decode checkpoint at
+`gs://ml-capstone-2026-maxtext-richj-20260412/team-gemini/inference_ckpts/gemma4-4b-pretrain-base-decode/checkpoints/0/items`
+remains valid and the repro path is fully automated via `scripts/run_maxtext_inference.py`.
+
+---
+
+## Inference Series (2026-04-30)
+
+Six prompts were run back-to-back via the wrapper script with identical settings:
+
+- `temperature=0.8`, `max_prefill_predict_length=128`, `max_target_length=256`
+- `scan_layers=true`, `attention=dot_product`, `per_device_batch_size=1`
+- Decode checkpoint: `gemma4-4b-pretrain-base-decode/checkpoints/0/items`
+
+### Results
+
+**Prompt 1:** `The capital of France is`
+```
+the capital of the Italian state of France. It is the capital of the Italian state of France.
+It is the capital of the Italian state of France.
+```
+
+**Prompt 2:** `Once upon a time in a land far away`
+```
+, the world was a place of great beauty and beauty. The world was a place of great beauty and
+beauty. The world was a place of great beauty and beauty. [repeats]
+```
+
+**Prompt 3:** `The theory of relativity states that`
+```
+the universe is a system of systems of systems of systems of systems of systems of systems of
+systems of systems [...] [repeats to max_target_length]
+```
+
+**Prompt 4:** `Artificial intelligence will`
+```
+be the next big thing in the world of AI.
+```
+
+**Prompt 5:** `The best way to learn a new language is`
+```
+to learn a new language.
+```
+
+**Prompt 6:** `In the year 2050`
+```
+, the United States was the world's largest economy. It was the world's largest economy, and
+the world's largest economy. It was the world's largest economy, and the world's largest
+economy. [repeats]
+```
+
+### Observations
+
+- All 6 inferences completed successfully with exit code 0.
+- The model consistently falls into **repetition loops**, which is the dominant failure mode
+  across all prompts. This is consistent with the pre-training checkpoint not having
+  undergone any RLHF, instruction tuning, or repetition-penalty decoding.
+- Short-stopping responses (Prompts 4 and 5) show the model can terminate generation early
+  and produce grammatically plausible completions, but they are shallow/tautological.
+- Factual grounding is weak (e.g. France's capital described as an "Italian state"), which
+  is expected at this stage of training.
+- Infrastructure is solid: checkpoint loading, tokenizer, and TPU decode all ran without
+  errors across all 6 runs.
+
+### Next Steps (if quality is a goal)
+
+- Apply repetition penalty (`decode_sampling_repetition_penalty`) to reduce looping.
+- Run post-training / instruction fine-tuning (see `gemma4-4b-fingpt-posttrain.yml`).
+- Experiment with lower temperature or top-p/top-k sampling.
