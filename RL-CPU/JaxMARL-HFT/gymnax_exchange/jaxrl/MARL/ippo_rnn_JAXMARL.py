@@ -58,6 +58,8 @@ from gymnax_exchange.jaxob.jaxob_config import MultiAgentConfig,Execution_Enviro
 
 import wandb
 import functools
+import matplotlib
+matplotlib.use('Agg')  # Use non-GUI backend to prevent threading issues
 import matplotlib.pyplot as plt
 
 import sys

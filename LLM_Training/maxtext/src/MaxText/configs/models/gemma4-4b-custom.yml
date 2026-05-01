@@ -1,0 +1,45 @@
+# Custom Gemma4-4B Dense Model Configuration
+# Designed for TPU v4-8 (4 chips × 32GB HBM = 128GB total)
+#
+# Architecture: Gemma4 dense (no MoE) with ~3.56B parameters
+# Based on Gemma4-26b architecture but scaled down to fit TPU v4-8 memory.
+# Uses Gemma4's alternating local-sliding + global attention pattern (5:1 ratio).
+#
+# Estimated parameter count: ~3.56B
+#   - Embedding: 262144 × 2560 = 671M
+#   - 30 decoder layers (attention + MLP + norms): ~2.89B
+#   - Total: ~3.56B
+#
+# Memory budget (training with AdamW, bf16 + fp32 master weights):
+#   - Weights (bf16): ~7.1 GB
+#   - Optimizer states (fp32 master + Adam m,v): ~42.7 GB
+#   - Per-chip with FSDP/4: ~12.4 GB (leaves ~20 GB/chip for activations)
+
+base_num_decoder_layers: 30
+base_emb_dim: 2560
+base_num_query_heads: 8
+base_num_kv_heads: 4
+base_mlp_dim: 10240
+mlp_activations: ["gelu","linear"]
+head_dim: 256
+global_head_dim: 512
+global_num_kv_heads: 2
+vocab_size: 262144
+decoder_block: "gemma4"
+normalization_layer_epsilon: 1e-6
+logits_via_embedding: True
+sliding_window_size: 1024
+use_post_attn_norm: true
+use_post_ffw_norm: true
+share_kv_projections: true
+
+# RoPE configuration (matches Gemma4 design)
+local_rope_max_timescale: 10000
+global_rope_max_timescale: 1000000
+rope_max_timescale: 1000000
+global_rope_proportion: 0.25
+local_rope_proportion: 1.0
+
+# Normalization
+v_norm_with_scale: false
+final_logits_soft_cap: 30.0

@@ -212,3 +212,8 @@ __marimo__/
 *.npz
 *.zip
 *.pkl
+
+# Weather data
+=======
+weather_data/
+>>>>>>> Stashed changes

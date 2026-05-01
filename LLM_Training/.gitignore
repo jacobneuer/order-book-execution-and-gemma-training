@@ -1,0 +1,18 @@
+# Virtual environments
+.venv/
+.venv-post-train/
+
+# MaxText outputs (checkpoints, tensorboard, etc.)
+maxtext/maxtext_output/
+maxtext_output/
+
+# Training logs (large, machine-generated)
+training_output.log
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+
+# OS
+.DS_Store
