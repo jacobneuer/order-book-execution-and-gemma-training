@@ -18,6 +18,11 @@ I configured an approximately 4-billion-parameter Gemma model for pretraining on
 
 See the [inference wrapper](LLM_Training/scripts/run_maxtext_inference.py) for the generate and checkpoint-conversion entry points. The cloud workflow requires a TPU environment and access to compatible checkpoints.
 
+## Experiment guides
+
+- [Trading execution experiments](docs/trading-experiments.md) covers the LOBSTER inputs, baseline runner, and held-out AAPL metrics.
+- [Gemma pretraining and inference](docs/gemma-training.md) traces the Cloud TPU setup, checkpoint conversion, and decode results.
+
 ## Credits
 
 Jacob Neuer and Eitan Traurig developed this capstone together. The work uses LOBSTER data, JAX/Flax, JAX-LOB, JaxMARL, and MaxText.
